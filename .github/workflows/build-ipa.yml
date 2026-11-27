@@ -1,0 +1,65 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Sync Capacitor iOS
+        run: npx cap sync ios
+
+      - name: Resolve Swift Package dependencies
+        run: xcodebuild -resolvePackageDependencies -project ios/App/App.xcodeproj -scheme App
+
+      - name: Archive unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$PWD/build/App.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package clean GYM-Count.ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/App.xcarchive/Products/Applications/App.app build/ipa/Payload/App.app
+          rm -rf build/ipa/Payload/App.app/_CodeSignature
+          rm -f build/ipa/Payload/App.app/embedded.mobileprovision
+          find build/ipa/Payload -name ".DS_Store" -delete
+          (cd build/ipa && zip -r -y "$GITHUB_WORKSPACE/GYM-Count.ipa" Payload -x "*.DS_Store" -x "__MACOSX/*")
+          ls -lh "$GITHUB_WORKSPACE/GYM-Count.ipa"
+
+      - name: Upload GYM-Count.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GYM-Count-ios-unsigned
+          path: GYM-Count.ipa
+          if-no-files-found: error
