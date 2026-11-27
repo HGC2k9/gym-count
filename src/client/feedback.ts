@@ -42,17 +42,37 @@ export async function primeFeedbackAudio(): Promise<void> {
   await loadingPromise;
 }
 
+/** Short crisp tick beep used during Camera Setup Delay countdown. */
+export async function playCountdownBeep(enabled: boolean, finalGo = false): Promise<void> {
+  if (!enabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    await ctx.resume().catch(() => {});
+  }
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = finalGo ? 1174.66 : 740;
+  gain.gain.setValueAtTime(0.18, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (finalGo ? 0.22 : 0.1));
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + (finalGo ? 0.23 : 0.11));
+}
+
 export async function playRepFeedback(options: {
   sound: boolean;
   haptics: boolean;
-  kind?: 'rep' | 'save';
+  kind?: 'rep' | 'save' | 'pr';
 }): Promise<void> {
   if (options.sound) {
     void playPopDing();
   }
   if (options.haptics) {
     try {
-      if (options.kind === 'save') {
+      if (options.kind === 'save' || options.kind === 'pr') {
         await Haptics.notification({ type: NotificationType.Success });
       } else {
         await Haptics.impact({ style: ImpactStyle.Medium });

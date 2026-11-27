@@ -4,7 +4,10 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 export const REST_TIMER_NOTIFICATION_ID = 1001;
 export const DAILY_REMINDER_NOTIFICATION_ID = 1002;
 export const WORKOUT_REMINDER_ACTION_TYPE = 'GYM_REMINDER_ACTIONS';
+export const REST_TIMER_ACTION_TYPE = 'GYM_REST_ACTIONS';
 export const START_WORKOUT_ACTION_ID = 'start_workout';
+export const NEXT_SET_ACTION_ID = 'next_set';
+export const ADD_30S_ACTION_ID = 'add_30s';
 
 let initialized = false;
 
@@ -20,7 +23,10 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   }
 }
 
-export async function initNativeNotifications(onStartWorkout: () => void): Promise<void> {
+export async function initNativeNotifications(handlers: {
+  onStartWorkout: () => void;
+  onAddRest30s: () => void;
+}): Promise<void> {
   if (initialized || !Capacitor.isNativePlatform()) return;
   initialized = true;
 
@@ -36,16 +42,37 @@ export async function initNativeNotifications(onStartWorkout: () => void): Promi
               foreground: true
             }
           ]
+        },
+        {
+          id: REST_TIMER_ACTION_TYPE,
+          actions: [
+            {
+              id: NEXT_SET_ACTION_ID,
+              title: 'Vào hiệp tiếp',
+              foreground: true
+            },
+            {
+              id: ADD_30S_ACTION_ID,
+              title: 'Thêm 30s',
+              foreground: true
+            }
+          ]
         }
       ]
     });
 
     await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+      if (event.actionId === ADD_30S_ACTION_ID) {
+        handlers.onAddRest30s();
+        return;
+      }
       if (
         event.actionId === START_WORKOUT_ACTION_ID ||
-        event.notification?.id === DAILY_REMINDER_NOTIFICATION_ID
+        event.actionId === NEXT_SET_ACTION_ID ||
+        event.notification?.id === DAILY_REMINDER_NOTIFICATION_ID ||
+        event.notification?.id === REST_TIMER_NOTIFICATION_ID
       ) {
-        onStartWorkout();
+        handlers.onStartWorkout();
       }
     });
   } catch {
@@ -68,8 +95,9 @@ export async function scheduleRestTimerNotification(
         {
           id: REST_TIMER_NOTIFICATION_ID,
           title: 'Hết giờ nghỉ giữa hiệp!',
-          body: `Sẵn sàng vào hiệp tiếp theo — ${exerciseName}`,
+          body: `Vào hiệp tiếp theo — ${exerciseName}`,
           sound: 'pop_ding.wav',
+          actionTypeId: REST_TIMER_ACTION_TYPE,
           schedule: {
             at: new Date(Date.now() + Math.max(1, durationSec) * 1000),
             allowWhileIdle: true

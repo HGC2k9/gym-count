@@ -1,9 +1,20 @@
 import { Preferences } from '@capacitor/preferences';
-import type { AppSettings, DailySeriesPoint, ExerciseDefinition, WorkoutSet } from './types';
+import { resolveExercise } from './exercises';
+import type {
+  AppSettings,
+  BackupPayload,
+  DailySeriesPoint,
+  ExerciseDefinition,
+  HeatmapDay,
+  ProgressPhotoEntry,
+  WorkoutSet
+} from './types';
 
 export const STORAGE_KEYS = {
   SETS: 'gymcount.sets.v1',
   CUSTOM_EXERCISES: 'gymcount.custom_exercises.v1',
+  AIMS: 'gymcount.aims.v1',
+  PHOTOS: 'gymcount.photos.v1',
   SETTINGS: 'gymcount.settings.v1'
 } as const;
 
@@ -15,6 +26,8 @@ export interface PreferencesAdapter {
 export interface PersistedState {
   sets: WorkoutSet[];
   customExercises: ExerciseDefinition[];
+  aims: Record<string, number>;
+  photos: ProgressPhotoEntry[];
   settings: AppSettings;
 }
 
@@ -25,6 +38,8 @@ export function getDefaultSettings(): AppSettings {
     hapticsEnabled: true,
     autoStartRestTimer: true,
     restPresetSec: 90,
+    setupDelaySec: 3,
+    volumeShortcutEnabled: true,
     dailyReminderEnabled: false,
     dailyReminderHour: 18,
     dailyReminderMinute: 0,
@@ -76,6 +91,8 @@ export function loadSyncSnapshot(): PersistedState {
     readLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES),
     []
   );
+  const aims = safeParse<Record<string, number>>(readLocalCache(STORAGE_KEYS.AIMS), {});
+  const photos = safeParse<ProgressPhotoEntry[]>(readLocalCache(STORAGE_KEYS.PHOTOS), []);
   const savedSettings = safeParse<Partial<AppSettings>>(
     readLocalCache(STORAGE_KEYS.SETTINGS),
     {}
@@ -83,6 +100,8 @@ export function loadSyncSnapshot(): PersistedState {
   return {
     sets: Array.isArray(sets) ? sets : [],
     customExercises: Array.isArray(customExercises) ? customExercises : [],
+    aims: aims && typeof aims === 'object' ? aims : {},
+    photos: Array.isArray(photos) ? photos : [],
     settings: {
       ...defaults,
       ...savedSettings,
@@ -97,9 +116,11 @@ export async function hydrateFromPreferences(
 ): Promise<PersistedState> {
   const sync = loadSyncSnapshot();
   try {
-    const [setsRes, exRes, settingsRes] = await Promise.all([
+    const [setsRes, exRes, aimsRes, photosRes, settingsRes] = await Promise.all([
       prefs.get({ key: STORAGE_KEYS.SETS }),
       prefs.get({ key: STORAGE_KEYS.CUSTOM_EXERCISES }),
+      prefs.get({ key: STORAGE_KEYS.AIMS }),
+      prefs.get({ key: STORAGE_KEYS.PHOTOS }),
       prefs.get({ key: STORAGE_KEYS.SETTINGS })
     ]);
 
@@ -107,6 +128,10 @@ export async function hydrateFromPreferences(
     const customExercises = exRes.value
       ? safeParse<ExerciseDefinition[]>(exRes.value, sync.customExercises)
       : sync.customExercises;
+    const aims = aimsRes.value ? safeParse<Record<string, number>>(aimsRes.value, sync.aims) : sync.aims;
+    const photos = photosRes.value
+      ? safeParse<ProgressPhotoEntry[]>(photosRes.value, sync.photos)
+      : sync.photos;
     const savedSettings = settingsRes.value
       ? safeParse<Partial<AppSettings>>(settingsRes.value, {})
       : {};
@@ -115,6 +140,8 @@ export async function hydrateFromPreferences(
     const state: PersistedState = {
       sets: Array.isArray(sets) ? sets : [],
       customExercises: Array.isArray(customExercises) ? customExercises : [],
+      aims: aims && typeof aims === 'object' ? aims : {},
+      photos: Array.isArray(photos) ? photos : [],
       settings: {
         ...defaults,
         ...sync.settings,
@@ -125,6 +152,8 @@ export async function hydrateFromPreferences(
 
     writeLocalCache(STORAGE_KEYS.SETS, JSON.stringify(state.sets));
     writeLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES, JSON.stringify(state.customExercises));
+    writeLocalCache(STORAGE_KEYS.AIMS, JSON.stringify(state.aims));
+    writeLocalCache(STORAGE_KEYS.PHOTOS, JSON.stringify(state.photos));
     writeLocalCache(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
     return state;
   } catch {
@@ -132,38 +161,57 @@ export async function hydrateFromPreferences(
   }
 }
 
+async function persistKey(
+  key: string,
+  payload: unknown,
+  prefs: PreferencesAdapter
+): Promise<void> {
+  const raw = JSON.stringify(payload);
+  writeLocalCache(key, raw);
+  await prefs.set({ key, value: raw }).catch(() => {});
+}
+
 export async function saveSets(
   sets: WorkoutSet[],
   prefs: PreferencesAdapter = Preferences
 ): Promise<void> {
-  const raw = JSON.stringify(sets);
-  writeLocalCache(STORAGE_KEYS.SETS, raw);
-  await prefs.set({ key: STORAGE_KEYS.SETS, value: raw }).catch(() => {});
+  await persistKey(STORAGE_KEYS.SETS, sets, prefs);
 }
 
 export async function saveCustomExercises(
   exercises: ExerciseDefinition[],
   prefs: PreferencesAdapter = Preferences
 ): Promise<void> {
-  const raw = JSON.stringify(exercises);
-  writeLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES, raw);
-  await prefs.set({ key: STORAGE_KEYS.CUSTOM_EXERCISES, value: raw }).catch(() => {});
+  await persistKey(STORAGE_KEYS.CUSTOM_EXERCISES, exercises, prefs);
+}
+
+export async function saveAims(
+  aims: Record<string, number>,
+  prefs: PreferencesAdapter = Preferences
+): Promise<void> {
+  await persistKey(STORAGE_KEYS.AIMS, aims, prefs);
+}
+
+export async function savePhotos(
+  photos: ProgressPhotoEntry[],
+  prefs: PreferencesAdapter = Preferences
+): Promise<void> {
+  await persistKey(STORAGE_KEYS.PHOTOS, photos, prefs);
 }
 
 export async function saveSettings(
   settings: AppSettings,
   prefs: PreferencesAdapter = Preferences
 ): Promise<void> {
-  const raw = JSON.stringify(settings);
-  writeLocalCache(STORAGE_KEYS.SETTINGS, raw);
-  await prefs.set({ key: STORAGE_KEYS.SETTINGS, value: raw }).catch(() => {});
+  await persistKey(STORAGE_KEYS.SETTINGS, settings, prefs);
 }
 
 export function createWorkoutSet(
   exerciseId: string,
   reps: number,
   source: WorkoutSet['source'] = 'manual',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  tag?: string
 ): WorkoutSet {
   const safeReps = Math.max(1, Math.round(reps));
   return {
@@ -172,8 +220,19 @@ export function createWorkoutSet(
     reps: safeReps,
     timestamp: nowMs,
     dateKey: toLocalDateKey(nowMs),
-    source
+    source,
+    ...(tag ? { tag } : {})
   };
+}
+
+export function getExerciseAim(
+  exerciseId: string,
+  aims: Record<string, number>,
+  customExercises: readonly ExerciseDefinition[]
+): number {
+  const saved = aims[exerciseId];
+  if (typeof saved === 'number' && saved > 0) return saved;
+  return resolveExercise(exerciseId, customExercises).defaultAim;
 }
 
 export function getTodaySets(
@@ -201,6 +260,102 @@ export function getExercisePR(sets: readonly WorkoutSet[], exerciseId: string): 
     if (s.exerciseId === exerciseId && s.reps > max) max = s.reps;
   }
   return max;
+}
+
+export function getExerciseBestDailyTotal(
+  sets: readonly WorkoutSet[],
+  exerciseId: string
+): number {
+  const byDay = new Map<string, number>();
+  let max = 0;
+  for (const s of sets) {
+    if (s.exerciseId !== exerciseId) continue;
+    const next = (byDay.get(s.dateKey) ?? 0) + s.reps;
+    byDay.set(s.dateKey, next);
+    if (next > max) max = next;
+  }
+  return max;
+}
+
+export interface PrCheckResult {
+  newSetPR: boolean;
+  newDailyPR: boolean;
+  previousSetPR: number;
+  previousDailyPR: number;
+}
+
+/** Check before inserting newSet whether it breaks Single-Set PR or Daily Volume PR. */
+export function evaluateNewSetPR(
+  existingSets: readonly WorkoutSet[],
+  newSet: WorkoutSet
+): PrCheckResult {
+  const previousSetPR = getExercisePR(existingSets, newSet.exerciseId);
+  const previousDailyPR = getExerciseBestDailyTotal(existingSets, newSet.exerciseId);
+  const todayBefore = existingSets
+    .filter((s) => s.dateKey === newSet.dateKey && s.exerciseId === newSet.exerciseId)
+    .reduce((sum, s) => sum + s.reps, 0);
+  const todayAfter = todayBefore + newSet.reps;
+
+  return {
+    newSetPR: newSet.reps > previousSetPR,
+    newDailyPR: previousDailyPR > 0 && todayAfter > previousDailyPR,
+    previousSetPR,
+    previousDailyPR
+  };
+}
+
+/** Consecutive workout days ending today (or yesterday if not logged today yet). */
+export function getWorkoutStreak(sets: readonly WorkoutSet[], nowMs = Date.now()): number {
+  if (sets.length === 0) return 0;
+  const activeDays = new Set(sets.map((s) => s.dateKey));
+  const d = new Date(nowMs);
+  d.setHours(12, 0, 0, 0);
+
+  if (!activeDays.has(toLocalDateKey(d.getTime()))) {
+    d.setDate(d.getDate() - 1);
+    if (!activeDays.has(toLocalDateKey(d.getTime()))) return 0;
+  }
+
+  let streak = 0;
+  while (activeDays.has(toLocalDateKey(d.getTime()))) {
+    streak += 1;
+    d.setDate(d.getDate() - 1);
+  }
+  return streak;
+}
+
+/** Generate calendar heatmap cells for the current month. */
+export function getMonthlyHeatmap(
+  sets: readonly WorkoutSet[],
+  nowMs = Date.now()
+): HeatmapDay[] {
+  const now = new Date(nowMs);
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const totals = new Map<string, number>();
+  for (const s of sets) {
+    totals.set(s.dateKey, (totals.get(s.dateKey) ?? 0) + s.reps);
+  }
+
+  const cells: HeatmapDay[] = [];
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const totalReps = totals.get(key) ?? 0;
+    const level: HeatmapDay['level'] =
+      totalReps === 0
+        ? 0
+        : totalReps < 25
+          ? 1
+          : totalReps < 60
+            ? 2
+            : totalReps < 120
+              ? 3
+              : 4;
+    cells.push({ dateKey: key, dayOfMonth: day, totalReps, level });
+  }
+  return cells;
 }
 
 const WEEKDAY_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'] as const;
@@ -236,4 +391,39 @@ export function getLast7DaysSeries(
   }
 
   return points;
+}
+
+export function buildBackupJson(state: PersistedState): string {
+  const payload: BackupPayload = {
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    sets: state.sets,
+    customExercises: state.customExercises,
+    aims: state.aims,
+    settings: state.settings,
+    photos: state.photos
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseBackupJson(raw: string): PersistedState {
+  const parsed = JSON.parse(raw) as Partial<BackupPayload>;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sets)) {
+    throw new Error('File backup JSON không hợp lệ.');
+  }
+
+  const defaults = getDefaultSettings();
+  return {
+    sets: parsed.sets.filter(
+      (s): s is WorkoutSet =>
+        Boolean(s && typeof s.id === 'string' && typeof s.exerciseId === 'string' && typeof s.reps === 'number')
+    ),
+    customExercises: Array.isArray(parsed.customExercises) ? parsed.customExercises : [],
+    aims: parsed.aims && typeof parsed.aims === 'object' ? parsed.aims : {},
+    photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+    settings: {
+      ...defaults,
+      ...(parsed.settings ?? {})
+    }
+  };
 }

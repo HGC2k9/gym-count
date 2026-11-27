@@ -1,6 +1,6 @@
 import { App as CapApp } from '@capacitor/app';
-import { BUILTIN_EXERCISES, resolveExercise } from './exercises';
-import { playRepFeedback, playTapHaptic, primeFeedbackAudio } from './feedback';
+import { BUILTIN_EXERCISES, getExercisesByGroup, MUSCLE_GROUPS, resolveExercise } from './exercises';
+import { playCountdownBeep, playRepFeedback, playTapHaptic, primeFeedbackAudio } from './feedback';
 import { ICONS } from './icons';
 import {
   cancelRestTimerNotification,
@@ -15,25 +15,50 @@ import {
   loadOtaState
 } from './ota-updater';
 import {
+  captureOrPickPhotoSrc,
+  deleteVaultPhotoFile,
+  loadVaultPhotoSrc,
+  restoreVaultPhotoFiles,
+  saveVaultPhoto
+} from './photo-vault';
+import {
   AiCameraController,
   EXERCISE_POSE_CONFIGS,
   type RepTickResult
 } from './pose-counter';
 import {
+  buildBackupJson,
   createWorkoutSet,
+  evaluateNewSetPR,
+  getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
+  getMonthlyHeatmap,
   getTodaySets,
   getTodayTotalReps,
+  getWorkoutStreak,
   hydrateFromPreferences,
   loadSyncSnapshot,
+  parseBackupJson,
+  saveAims,
   saveCustomExercises,
+  savePhotos,
   saveSets,
-  saveSettings
+  saveSettings,
+  toLocalDateKey
 } from './storage';
-import type { AppSettings, BuiltinPosePreset, ExerciseDefinition, PosePresetId, WorkoutSet } from './types';
+import {
+  WEIGHT_TAGS,
+  type AppSettings,
+  type ExerciseDefinition,
+  type MuscleGroupId,
+  type PosePresetId,
+  type ProgressPhotoEntry,
+  type TrackingType,
+  type WorkoutSet
+} from './types';
 
-type AppTab = 'workout' | 'stats' | 'settings';
+type AppTab = 'workout' | 'stats' | 'vault' | 'settings';
 type WorkoutMode = 'manual' | 'camera';
 
 function esc(value: string): string {
@@ -61,30 +86,55 @@ export class GymCountApp {
   private root: HTMLElement;
   private sets: WorkoutSet[];
   private customExercises: ExerciseDefinition[];
+  private aims: Record<string, number>;
+  private photos: ProgressPhotoEntry[];
   private settings: AppSettings;
 
   private activeTab: AppTab = 'workout';
   private workoutMode: WorkoutMode = 'manual';
-  private activeExerciseId: string = BUILTIN_EXERCISES[0].id;
+  private activeGroup: MuscleGroupId = 'back';
+  private activeExerciseId: string = 'pullup';
+  private activeTag = 'Bodyweight';
   private pendingReps = 0;
 
+  // Manual isometric hold timer state (Plank / Dead Hang)
+  private manualHoldRunning = false;
+  private manualHoldInterval: ReturnType<typeof setInterval> | null = null;
+
+  // AI Camera state
   private cameraController: AiCameraController | null = null;
   private cameraActive = false;
   private cameraStatus: 'idle' | 'loading' | 'running' | 'error' = 'idle';
-  private cameraMessage = 'Nhấn "Bật Camera AI" để đếm reps tự động 100% offline';
+  private cameraMessage = 'Nhấn "Bật Camera AI" để đếm reps & kiểm tra form 100% offline';
   private lastTick: RepTickResult | null = null;
   private prevAiReps = 0;
+  private setupCountdownRemaining = 0;
+  private setupCountdownTimer: ReturnType<typeof setInterval> | null = null;
 
+  // Rest Timer state
   private restEndsAtMs: number | null = null;
   private restInterval: ReturnType<typeof setInterval> | null = null;
 
+  // PR & celebration state
+  private todayPrSetIds = new Set<string>();
+  private popNumberAnim = false;
+
+  // Modals
   private customModalOpen = false;
   private customModalError = '';
+  private aimModalOpen = false;
+
+  // Photo Vault state
+  private photoSrcCache = new Map<string, string>();
+  private beforePhotoId = '';
+  private afterPhotoId = '';
+  private compareSplitPct = 50;
+  private vaultBusy = false;
+
   private toastMessage = '';
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private otaBusy = false;
 
-  // Persistent DOM refs for 60fps camera view so video/canvas are never recreated mid-stream
   private videoEl: HTMLVideoElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
 
@@ -93,9 +143,16 @@ export class GymCountApp {
     const snap = loadSyncSnapshot();
     this.sets = snap.sets;
     this.customExercises = snap.customExercises;
+    this.aims = snap.aims;
+    this.photos = snap.photos;
     this.settings = snap.settings;
 
+    const ex = this.getActiveExercise();
+    this.activeGroup = ex.muscleGroup;
+    this.syncDefaultComparePhotos();
+
     this.render();
+    this.bindGlobalShortcuts();
     void confirmOtaBoot();
     void this.bootstrapNativeAsync();
   }
@@ -104,12 +161,22 @@ export class GymCountApp {
     const hydrated = await hydrateFromPreferences();
     this.sets = hydrated.sets;
     this.customExercises = hydrated.customExercises;
+    this.aims = hydrated.aims;
+    this.photos = hydrated.photos;
     this.settings = hydrated.settings;
+    this.syncDefaultComparePhotos();
     this.render();
 
-    await initNativeNotifications(() => {
-      this.activeTab = 'workout';
-      this.render();
+    await initNativeNotifications({
+      onStartWorkout: () => {
+        this.activeTab = 'workout';
+        this.render();
+      },
+      onAddRest30s: () => {
+        this.activeTab = 'workout';
+        this.adjustRestTimer(30);
+        this.render();
+      }
     });
 
     try {
@@ -133,16 +200,50 @@ export class GymCountApp {
     }
   }
 
+  private bindGlobalShortcuts(): void {
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.customModalOpen || this.aimModalOpen) {
+          this.customModalOpen = false;
+          this.aimModalOpen = false;
+          this.render();
+        }
+        return;
+      }
+
+      if (!this.settings.volumeShortcutEnabled || this.activeTab !== 'workout') return;
+      if (this.customModalOpen || this.aimModalOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      const step = this.getActiveExercise().trackingType === 'hold' ? 5 : 1;
+      if (
+        e.key === 'AudioVolumeUp' ||
+        e.key === 'VolumeUp' ||
+        e.key === 'ArrowUp' ||
+        e.key === '+' ||
+        e.key === '='
+      ) {
+        e.preventDefault();
+        this.adjustManualReps(step);
+      } else if (
+        e.key === 'AudioVolumeDown' ||
+        e.key === 'VolumeDown' ||
+        e.key === 'ArrowDown' ||
+        e.key === '-'
+      ) {
+        e.preventDefault();
+        this.adjustManualReps(-step);
+      }
+    });
+  }
+
   private getAllExercises(): ExerciseDefinition[] {
     return [...BUILTIN_EXERCISES, ...this.customExercises];
   }
 
   private getActiveExercise(): ExerciseDefinition {
     return resolveExercise(this.activeExerciseId, this.customExercises);
-  }
-
-  private getPosePresetForExercise(ex: ExerciseDefinition): BuiltinPosePreset {
-    return ex.posePreset === 'manual' ? 'pushup' : ex.posePreset;
   }
 
   private showToast(msg: string): void {
@@ -159,11 +260,29 @@ export class GymCountApp {
     }, 3200);
   }
 
+  private triggerConfettiCelebration(): void {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const layer = document.createElement('div');
+    layer.className = 'confetti-layer';
+    const colors = ['#F97316', '#22C55E', '#38BDF8', '#FACC15', '#F472B6'];
+    for (let i = 0; i < 24; i += 1) {
+      const p = document.createElement('span');
+      p.className = 'confetti-piece';
+      p.style.left = `${4 + Math.random() * 92}%`;
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = `${Math.random() * 0.25}s`;
+      layer.appendChild(p);
+    }
+    document.body.appendChild(layer);
+    setTimeout(() => layer.remove(), 1900);
+  }
+
   private adjustManualReps(delta: number): void {
     void primeFeedbackAudio();
     const next = Math.max(0, this.pendingReps + delta);
     if (next === this.pendingReps) return;
     this.pendingReps = next;
+    this.popNumberAnim = true;
     if (delta > 0) {
       void playRepFeedback({
         sound: this.settings.soundEnabled,
@@ -176,12 +295,42 @@ export class GymCountApp {
     this.updateWorkoutCountersOnly();
   }
 
+  private toggleManualHold(): void {
+    if (this.manualHoldRunning) {
+      this.stopManualHold();
+      return;
+    }
+    void primeFeedbackAudio();
+    this.manualHoldRunning = true;
+    this.manualHoldInterval = setInterval(() => {
+      this.pendingReps += 1;
+      this.updateWorkoutCountersOnly();
+    }, 1000);
+    this.render();
+  }
+
+  private stopManualHold(): void {
+    this.manualHoldRunning = false;
+    if (this.manualHoldInterval) {
+      clearInterval(this.manualHoldInterval);
+      this.manualHoldInterval = null;
+    }
+  }
+
   private saveCurrentSet(): void {
     if (this.pendingReps <= 0) return;
+    this.stopManualHold();
+
     const ex = this.getActiveExercise();
     const source: WorkoutSet['source'] = this.workoutMode === 'camera' ? 'ai' : 'manual';
-    const newSet = createWorkoutSet(ex.id, this.pendingReps, source);
+    const newSet = createWorkoutSet(ex.id, this.pendingReps, source, Date.now(), this.activeTag || undefined);
+    const prCheck = evaluateNewSetPR(this.sets, newSet);
+
     this.sets = [newSet, ...this.sets];
+    if (prCheck.newSetPR || prCheck.newDailyPR) {
+      this.todayPrSetIds.add(newSet.id);
+    }
+
     this.pendingReps = 0;
     this.prevAiReps = 0;
     this.cameraController?.resetReps();
@@ -190,13 +339,24 @@ export class GymCountApp {
     void playRepFeedback({
       sound: this.settings.soundEnabled,
       haptics: this.settings.hapticsEnabled,
-      kind: 'save'
+      kind: prCheck.newSetPR || prCheck.newDailyPR ? 'pr' : 'save'
     });
 
     if (this.settings.autoStartRestTimer) {
       this.startRestTimer(this.settings.restPresetSec);
     }
-    this.showToast(`Đã lưu ${newSet.reps} reps ${ex.name}`);
+
+    const unit = ex.trackingType === 'hold' ? 's' : ' reps';
+    if (prCheck.newSetPR) {
+      this.triggerConfettiCelebration();
+      this.showToast(`Kỷ lục mới! ${newSet.reps}${unit} ${ex.name}`);
+    } else if (prCheck.newDailyPR) {
+      this.triggerConfettiCelebration();
+      this.showToast(`Phá kỷ lục ngày ${ex.name}!`);
+    } else {
+      this.showToast(`Đã lưu ${newSet.reps}${unit} ${ex.name}`);
+    }
+
     this.render();
   }
 
@@ -206,7 +366,7 @@ export class GymCountApp {
     this.sets = this.sets.filter((s) => s.id !== setId);
     void saveSets(this.sets);
     void playTapHaptic(this.settings.hapticsEnabled);
-    this.showToast(`Đã xóa hiệp ${removed.reps} reps`);
+    this.showToast(`Đã xóa hiệp ${removed.reps}`);
     this.render();
   }
 
@@ -214,7 +374,7 @@ export class GymCountApp {
     const target = this.sets.find((s) => s.id === setId);
     if (!target) return;
     const ex = resolveExercise(target.exerciseId, this.customExercises);
-    const copy = createWorkoutSet(target.exerciseId, target.reps, 'repeat');
+    const copy = createWorkoutSet(target.exerciseId, target.reps, 'repeat', Date.now(), target.tag);
     this.sets = [copy, ...this.sets];
     void saveSets(this.sets);
     void playRepFeedback({
@@ -225,7 +385,7 @@ export class GymCountApp {
     if (this.settings.autoStartRestTimer) {
       this.startRestTimer(this.settings.restPresetSec);
     }
-    this.showToast(`Lặp lại ${copy.reps} reps ${ex.name}`);
+    this.showToast(`Lặp lại ${copy.reps} ${ex.name}`);
     this.render();
   }
 
@@ -256,8 +416,8 @@ export class GymCountApp {
   }
 
   private adjustRestTimer(deltaSec: number): void {
-    if (!this.restEndsAtMs) return;
-    const nextRemaining = this.getRestRemainingSec() + deltaSec;
+    const base = this.restEndsAtMs ? this.getRestRemainingSec() : 0;
+    const nextRemaining = base + deltaSec;
     if (nextRemaining <= 0) {
       this.stopRestTimer();
       return;
@@ -279,7 +439,7 @@ export class GymCountApp {
         haptics: this.settings.hapticsEnabled,
         kind: 'save'
       });
-      this.showToast('Hết giờ nghỉ! Vào hiệp mới');
+      this.showToast('Hết giờ nghỉ! Vào hiệp tiếp');
     }
     this.updateRestTimerDom();
   }
@@ -293,7 +453,7 @@ export class GymCountApp {
     if (!this.videoEl || !this.canvasEl) return;
 
     void primeFeedbackAudio();
-    const preset = this.getPosePresetForExercise(ex);
+    const preset = ex.posePreset;
     if (!this.cameraController) {
       this.cameraController = new AiCameraController(preset);
     } else {
@@ -305,18 +465,56 @@ export class GymCountApp {
     this.prevAiReps = 0;
     this.pendingReps = 0;
     this.cameraController.resetReps();
+
+    // Setup Delay countdown
+    if (this.setupCountdownTimer) clearInterval(this.setupCountdownTimer);
+    if (this.settings.setupDelaySec > 0) {
+      this.setupCountdownRemaining = this.settings.setupDelaySec;
+      this.cameraController.setCountingEnabled(false);
+    } else {
+      this.setupCountdownRemaining = 0;
+      this.cameraController.setCountingEnabled(true);
+    }
     this.updateCameraHud();
 
     await this.cameraController.start(this.videoEl, this.canvasEl, {
       onStatus: (status, message) => {
         this.cameraStatus = status === 'error' ? 'error' : status;
-        if (status === 'error') this.cameraActive = false;
+        if (status === 'error') {
+          this.cameraActive = false;
+          this.clearSetupCountdown();
+        } else if (status === 'running' && this.setupCountdownRemaining > 0) {
+          void playCountdownBeep(this.settings.soundEnabled, false);
+          this.setupCountdownTimer = setInterval(() => {
+            this.setupCountdownRemaining -= 1;
+            if (this.setupCountdownRemaining <= 0) {
+              this.clearSetupCountdown();
+              this.cameraController?.setCountingEnabled(true);
+              void playCountdownBeep(this.settings.soundEnabled, true);
+              this.showToast('Bắt đầu đếm!');
+            } else {
+              void playCountdownBeep(this.settings.soundEnabled, false);
+            }
+            this.updateCameraHud();
+          }, 1000);
+        }
         this.cameraMessage = message ?? '';
         this.updateCameraHud();
       },
       onTick: (tick) => {
         this.lastTick = tick;
-        if (tick.reps > this.prevAiReps) {
+        if (tick.trackingType === 'hold') {
+          if (tick.holdSeconds !== this.pendingReps) {
+            this.pendingReps = tick.holdSeconds;
+            if (tick.holdSeconds > 0 && tick.holdSeconds % 10 === 0) {
+              void playRepFeedback({
+                sound: this.settings.soundEnabled,
+                haptics: this.settings.hapticsEnabled,
+                kind: 'rep'
+              });
+            }
+          }
+        } else if (tick.reps > this.prevAiReps) {
           const added = tick.reps - this.prevAiReps;
           this.prevAiReps = tick.reps;
           this.pendingReps += added;
@@ -332,16 +530,39 @@ export class GymCountApp {
     });
   }
 
+  private clearSetupCountdown(): void {
+    this.setupCountdownRemaining = 0;
+    if (this.setupCountdownTimer) {
+      clearInterval(this.setupCountdownTimer);
+      this.setupCountdownTimer = null;
+    }
+  }
+
   private stopCamera(): void {
+    this.clearSetupCountdown();
     this.cameraActive = false;
     this.cameraStatus = 'idle';
     this.cameraController?.stop(this.videoEl, this.canvasEl);
     this.updateCameraHud();
   }
 
+  private switchMuscleGroup(groupId: MuscleGroupId): void {
+    this.activeGroup = groupId;
+    const list = getExercisesByGroup(groupId, this.customExercises);
+    if (list.length > 0 && !list.some((e) => e.id === this.activeExerciseId)) {
+      this.switchExercise(list[0].id);
+      return;
+    }
+    void playTapHaptic(this.settings.hapticsEnabled);
+    this.render();
+  }
+
   private switchExercise(id: string): void {
+    this.stopManualHold();
     this.activeExerciseId = id;
     const ex = this.getActiveExercise();
+    this.activeGroup = ex.muscleGroup;
+
     if (ex.posePreset === 'manual' && this.workoutMode === 'camera') {
       this.stopCamera();
       this.workoutMode = 'manual';
@@ -360,6 +581,7 @@ export class GymCountApp {
       this.showToast('Bài tập tùy chỉnh này chỉ hỗ trợ đếm thủ công');
       return;
     }
+    this.stopManualHold();
     if (mode === 'manual' && this.cameraActive) {
       this.stopCamera();
     }
@@ -369,7 +591,17 @@ export class GymCountApp {
 
   private updateWorkoutCountersOnly(): void {
     const manualVal = this.root.querySelector<HTMLElement>('#manual-rep-value');
-    if (manualVal) manualVal.textContent = String(this.pendingReps);
+    if (manualVal) {
+      const ex = this.getActiveExercise();
+      manualVal.textContent =
+        ex.trackingType === 'hold' ? formatClockMMSS(this.pendingReps) : String(this.pendingReps);
+      if (this.popNumberAnim) {
+        manualVal.classList.remove('counter-number--pop');
+        void manualVal.offsetWidth;
+        manualVal.classList.add('counter-number--pop');
+        this.popNumberAnim = false;
+      }
+    }
 
     const saveBtns = this.root.querySelectorAll<HTMLButtonElement>('[data-action="save-set"]');
     saveBtns.forEach((btn) => {
@@ -380,6 +612,8 @@ export class GymCountApp {
   private updateCameraHud(): void {
     const placeholder = this.root.querySelector<HTMLElement>('#camera-placeholder');
     const placeholderMsg = this.root.querySelector<HTMLElement>('#camera-placeholder-msg');
+    const countdownOverlay = this.root.querySelector<HTMLElement>('#camera-countdown-overlay');
+    const countdownNum = this.root.querySelector<HTMLElement>('#camera-countdown-num');
     const toggleBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-camera');
     const repVal = this.root.querySelector<HTMLElement>('#hud-rep-val');
     const statusBadge = this.root.querySelector<HTMLElement>('#hud-status-badge');
@@ -393,17 +627,30 @@ export class GymCountApp {
     if (placeholderMsg) {
       placeholderMsg.textContent = this.cameraMessage;
     }
+    if (countdownOverlay && countdownNum) {
+      const showCountdown = this.cameraStatus === 'running' && this.setupCountdownRemaining > 0;
+      countdownOverlay.classList.toggle('hidden', !showCountdown);
+      countdownNum.textContent = String(this.setupCountdownRemaining);
+    }
     if (toggleBtn) {
       toggleBtn.textContent = this.cameraActive ? 'Tạm dừng AI' : 'Bật Camera AI';
     }
+    const ex = this.getActiveExercise();
     if (repVal) {
-      repVal.textContent = String(this.pendingReps);
+      repVal.textContent =
+        ex.trackingType === 'hold' ? formatClockMMSS(this.pendingReps) : String(this.pendingReps);
     }
     if (statusBadge) {
-      statusBadge.textContent = this.lastTick?.statusText ?? 'AI Offline • Pose Lite';
+      const tick = this.lastTick;
+      statusBadge.textContent = tick?.formWarning ?? tick?.statusText ?? 'AI Offline • Pose Lite';
+      statusBadge.classList.toggle('hud-badge--invalid', tick?.formQuality === 'invalid');
+      statusBadge.classList.toggle('hud-badge--good', tick?.formQuality === 'good');
     }
     const rom = Math.round((this.lastTick?.romProgress ?? 0) * 100);
-    if (romFill) romFill.style.width = `${rom}%`;
+    if (romFill) {
+      romFill.style.width = `${rom}%`;
+      romFill.classList.toggle('rom-fill--invalid', this.lastTick?.formQuality === 'invalid');
+    }
     if (romPct) romPct.textContent = `${rom}%`;
     if (angleText) {
       angleText.textContent =
@@ -421,247 +668,493 @@ export class GymCountApp {
     if (clockEl) clockEl.textContent = formatClockMMSS(remaining);
   }
 
+  private syncDefaultComparePhotos(): void {
+    if (this.photos.length >= 2) {
+      const sortedAsc = [...this.photos].sort((a, b) => a.timestamp - b.timestamp);
+      if (!this.photos.some((p) => p.id === this.beforePhotoId)) {
+        this.beforePhotoId = sortedAsc[0].id;
+      }
+      if (!this.photos.some((p) => p.id === this.afterPhotoId)) {
+        this.afterPhotoId = sortedAsc[sortedAsc.length - 1].id;
+      }
+    } else {
+      this.beforePhotoId = '';
+      this.afterPhotoId = '';
+    }
+  }
+
+  private async hydrateVisibleVaultImages(): Promise<void> {
+    if (this.activeTab !== 'vault' || this.photos.length === 0) return;
+    let updated = false;
+    for (const p of this.photos) {
+      if (this.photoSrcCache.has(p.id)) continue;
+      const src = await loadVaultPhotoSrc(p);
+      if (src) {
+        this.photoSrcCache.set(p.id, src);
+        updated = true;
+      }
+    }
+    if (updated && this.activeTab === 'vault') {
+      this.root.querySelectorAll<HTMLImageElement>('[data-photo-id]').forEach((img) => {
+        const id = img.dataset.photoId;
+        if (id && this.photoSrcCache.has(id)) {
+          img.src = this.photoSrcCache.get(id)!;
+        }
+      });
+    }
+  }
+
+  private async handleAddPhoto(mode: 'camera' | 'gallery'): Promise<void> {
+    if (this.vaultBusy) return;
+    this.vaultBusy = true;
+    this.render();
+    try {
+      const src = await captureOrPickPhotoSrc(mode);
+      if (!src) {
+        this.vaultBusy = false;
+        this.render();
+        return;
+      }
+      const weightInput = this.root.querySelector<HTMLInputElement>('#vault-weight-input');
+      const noteInput = this.root.querySelector<HTMLInputElement>('#vault-note-input');
+      const weightVal = weightInput?.value ? Number.parseFloat(weightInput.value) : undefined;
+      const noteVal = noteInput?.value ?? '';
+      const todayReps = getTodayTotalReps(this.sets);
+
+      const entry = await saveVaultPhoto({
+        sourceSrc: src,
+        weightKg: Number.isFinite(weightVal) ? weightVal : undefined,
+        note: noteVal,
+        totalRepsThatDay: todayReps
+      });
+
+      this.photos = [entry, ...this.photos];
+      if (entry.inlineDataUrl) this.photoSrcCache.set(entry.id, entry.inlineDataUrl);
+      this.syncDefaultComparePhotos();
+      await savePhotos(this.photos);
+      this.showToast('Đã lưu ảnh tiến độ offline');
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : 'Không thể lưu ảnh');
+    } finally {
+      this.vaultBusy = false;
+      this.render();
+    }
+  }
+
+  private async handleDeletePhoto(photoId: string): Promise<void> {
+    const target = this.photos.find((p) => p.id === photoId);
+    if (!target) return;
+    this.photos = this.photos.filter((p) => p.id !== photoId);
+    this.photoSrcCache.delete(photoId);
+    this.syncDefaultComparePhotos();
+    await deleteVaultPhotoFile(target);
+    await savePhotos(this.photos);
+    this.showToast('Đã xóa ảnh check-in');
+    this.render();
+  }
+
+  private exportBackupFile(): void {
+    const json = buildBackupJson({
+      sets: this.sets,
+      customExercises: this.customExercises,
+      aims: this.aims,
+      photos: this.photos,
+      settings: this.settings
+    });
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gym-count-backup-${toLocalDateKey()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.showToast('Đã xuất file backup .json');
+  }
+
+  private importBackupFile(file: File): void {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const raw = typeof reader.result === 'string' ? reader.result : '';
+        const imported = parseBackupJson(raw);
+        this.sets = imported.sets;
+        this.customExercises = imported.customExercises;
+        this.aims = imported.aims;
+        this.photos = imported.photos;
+        this.settings = imported.settings;
+        this.syncDefaultComparePhotos();
+
+        await Promise.all([
+          saveSets(this.sets),
+          saveCustomExercises(this.customExercises),
+          saveAims(this.aims),
+          savePhotos(this.photos),
+          saveSettings(this.settings),
+          restoreVaultPhotoFiles(this.photos)
+        ]);
+        this.showToast(`Đã khôi phục ${this.sets.length} hiệp & ${this.photos.length} ảnh`);
+        this.render();
+      } catch (err) {
+        this.showToast(err instanceof Error ? err.message : 'Lỗi đọc file backup');
+      }
+    };
+    reader.readAsText(file);
+  }
+
   private renderHeader(): string {
     const todayTotal = getTodayTotalReps(this.sets);
+    const streak = getWorkoutStreak(this.sets);
     const activeEx = this.getActiveExercise();
     const pr = getExercisePR(this.sets, activeEx.id);
 
     return `
       <header class="app-header">
         <div class="brand-wrap">
-          <div class="brand-mark">${ICONS.dumbbell}</div>
+          <div class="brand-mark">
+            <img src="./icon-192.png" alt="Logo GYM Count" width="38" height="38" />
+          </div>
           <div>
             <h1 class="brand-title">GYM Count</h1>
             <p class="brand-sub">Offline AI &bull; v${esc(getAppVersion())}</p>
           </div>
         </div>
         <div class="header-pills">
-          <span class="stat-pill tabular" aria-label="Tổng rep hôm nay">${todayTotal} reps</span>
-          <span class="stat-pill stat-pill--accent tabular" aria-label="Kỷ lục cá nhân">PR ${pr}</span>
+          <span class="stat-pill stat-pill--streak tabular" aria-label="Chuỗi ngày tập">${ICONS.flame} ${streak}d</span>
+          <span class="stat-pill tabular" aria-label="Tổng hôm nay">${todayTotal}</span>
+          <span class="stat-pill stat-pill--accent tabular" aria-label="Kỷ lục">PR ${pr}</span>
         </div>
       </header>
     `;
   }
 
   private renderWorkoutTab(): string {
-    const exercises = this.getAllExercises();
+    const groupExercises = getExercisesByGroup(this.activeGroup, this.customExercises);
     const activeEx = this.getActiveExercise();
     const todayTotalEx = getTodayTotalReps(this.sets, Date.now(), activeEx.id);
+    const aim = getExerciseAim(activeEx.id, this.aims, this.customExercises);
+    const aimPct = Math.min(100, Math.round((todayTotalEx / Math.max(1, aim)) * 100));
+    const ringRadius = 20;
+    const ringCirc = 2 * Math.PI * ringRadius;
+    const ringOffset = ringCirc * (1 - aimPct / 100);
     const prEx = getExercisePR(this.sets, activeEx.id);
     const todaySets = getTodaySets(this.sets);
     const poseCfg =
       activeEx.posePreset !== 'manual' ? EXERCISE_POSE_CONFIGS[activeEx.posePreset] : null;
     const remaining = this.getRestRemainingSec();
+    const isHold = activeEx.trackingType === 'hold';
+    const unitLabel = isHold ? 'giây' : 'reps';
 
     return `
-      <section aria-label="Chọn bài tập">
-        <div class="exercise-strip" role="tablist" aria-label="Danh sách bài tập">
-          ${exercises
-            .map(
-              (ex) => `
+      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+        <!-- 6 Muscle Groups + Filtered Exercises -->
+        <section class="strip-stack" aria-label="Nhóm cơ và bài tập">
+          <div class="exercise-strip" role="tablist" aria-label="6 nhóm cơ chính">
+            ${MUSCLE_GROUPS.map(
+              (g) => `
               <button
                 type="button"
                 role="tab"
-                aria-selected="${ex.id === activeEx.id}"
-                class="chip ${ex.id === activeEx.id ? 'chip--active' : ''}"
-                data-exercise-id="${esc(ex.id)}"
+                aria-selected="${g.id === this.activeGroup}"
+                class="group-pill ${g.id === this.activeGroup ? 'group-pill--active' : ''}"
+                data-group-id="${g.id}"
               >
-                ${esc(ex.name)}
+                ${esc(g.shortName)}
               </button>
             `
-            )
-            .join('')}
-          <button type="button" class="chip chip--add" id="btn-open-custom-modal">
-            ${ICONS.plus}
-            <span>Thêm bài</span>
-          </button>
-        </div>
-      </section>
-
-      <div class="segmented" role="tablist" aria-label="Chế độ đếm">
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${this.workoutMode === 'manual'}"
-          class="segmented-btn ${this.workoutMode === 'manual' ? 'segmented-btn--active' : ''}"
-          data-mode="manual"
-        >
-          ${ICONS.hand}
-          <span>Đếm Thủ Công</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected="${this.workoutMode === 'camera'}"
-          class="segmented-btn ${this.workoutMode === 'camera' ? 'segmented-btn--active' : ''}"
-          data-mode="camera"
-        >
-          ${ICONS.camera}
-          <span>AI Camera</span>
-        </button>
-      </div>
-
-      <!-- Manual Panel -->
-      <section class="card ${this.workoutMode === 'manual' ? '' : 'hidden'}" aria-label="Bộ đếm thủ công">
-        <div class="counter-display">
-          <div class="counter-exercise-label">${esc(activeEx.name)} &bull; ${esc(activeEx.subtitle)}</div>
-          <div id="manual-rep-value" class="counter-number tabular" aria-live="polite">${this.pendingReps}</div>
-          <div class="counter-sub tabular">Hôm nay: <strong>${todayTotalEx}</strong> reps &bull; Kỷ lục: <strong>${prEx}</strong>/hiệp</div>
-        </div>
-
-        <div class="manual-grid">
-          <button type="button" class="btn-rep btn-rep--minus" data-delta="-1" aria-label="Giảm 1 rep">-1</button>
-          <button type="button" class="btn-rep btn-rep--plus" data-delta="1" aria-label="Cộng 1 rep">+1</button>
-          <button type="button" class="btn-rep btn-rep--plus" data-delta="5" aria-label="Cộng 5 rep">+5</button>
-          <button type="button" class="btn-rep btn-rep--plus" data-delta="10" aria-label="Cộng 10 rep">+10</button>
-        </div>
-
-        <button
-          type="button"
-          class="btn-primary-cta"
-          data-action="save-set"
-          ${this.pendingReps <= 0 ? 'disabled' : ''}
-        >
-          ${ICONS.check}
-          <span>Lưu hiệp tập (Save Set)</span>
-        </button>
-      </section>
-
-      <!-- AI Camera Panel (video/canvas nodes mounted dynamically to preserve stream) -->
-      <section class="card ${this.workoutMode === 'camera' ? '' : 'hidden'}" aria-label="AI Camera đếm reps">
-        <div class="section-header">
-          <h2 class="section-title">${esc(activeEx.name)} &mdash; AI Pose</h2>
-          <span class="muted-text">100% Offline</span>
-        </div>
-
-        <div class="camera-stage" id="camera-stage-host">
-          <div class="camera-hud-top">
-            <div class="hud-badge" id="hud-status-badge">${esc(this.lastTick?.statusText ?? 'AI Offline • Pose Lite')}</div>
-            <div class="hud-rep-box">
-              <div class="hud-rep-val tabular" id="hud-rep-val">${this.pendingReps}</div>
-              <div class="hud-rep-lbl">REPS</div>
-            </div>
+            ).join('')}
           </div>
-          <div class="camera-hud-bottom">
-            <div class="rom-row">
-              <span id="hud-angle-text" class="tabular">Góc khớp: --°</span>
-              <span id="hud-rom-pct" class="tabular">0%</span>
-            </div>
-            <div class="rom-track"><div class="rom-fill" id="hud-rom-fill"></div></div>
-            <div class="muted-text">${esc(poseCfg?.hint ?? 'Giữ toàn thân trong khung hình')}</div>
-          </div>
-          <div class="camera-placeholder ${this.cameraStatus === 'running' ? 'hidden' : ''}" id="camera-placeholder">
-            ${ICONS.camera}
-            <p id="camera-placeholder-msg" class="muted-text">${esc(this.cameraMessage)}</p>
-          </div>
-        </div>
 
-        <div class="camera-actions-row">
-          <button type="button" class="btn-secondary" id="btn-toggle-camera">
-            ${this.cameraActive ? 'Tạm dừng AI' : 'Bật Camera AI'}
-          </button>
-          <button type="button" class="btn-secondary" id="btn-reset-ai">Đặt lại 0</button>
-        </div>
-
-        <button
-          type="button"
-          class="btn-primary-cta"
-          data-action="save-set"
-          ${this.pendingReps <= 0 ? 'disabled' : ''}
-        >
-          ${ICONS.check}
-          <span>Lưu hiệp tập (Save Set)</span>
-        </button>
-      </section>
-
-      <!-- Rest Timer -->
-      <section class="card" aria-label="Đồng hồ nghỉ giữa hiệp">
-        <div class="section-header">
-          <h2 class="section-title">${ICONS.timer} Nghỉ giữa hiệp (Rest Timer)</h2>
-          <span class="muted-text">Thông báo khóa màn hình</span>
-        </div>
-
-        <div class="rest-presets">
-          ${([60, 90, 120] as const)
-            .map(
-              (sec) => `
-            <button
-              type="button"
-              class="rest-pill tabular ${this.settings.restPresetSec === sec ? 'rest-pill--active' : ''}"
-              data-rest-start="${sec}"
-            >
-              ${sec}s
+          <div class="exercise-strip" role="tablist" aria-label="Bài tập theo nhóm cơ">
+            ${groupExercises
+              .map(
+                (ex) => `
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="${ex.id === activeEx.id}"
+                  class="chip ${ex.id === activeEx.id ? 'chip--active' : ''}"
+                  data-exercise-id="${esc(ex.id)}"
+                >
+                  ${esc(ex.name)}
+                </button>
+              `
+              )
+              .join('')}
+            <button type="button" class="chip chip--add" id="btn-open-custom-modal">
+              ${ICONS.plus}
+              <span>Thêm bài</span>
             </button>
-          `
-            )
-            .join('')}
-        </div>
-
-        <div id="rest-live-row" class="rest-live-row ${remaining <= 0 ? 'hidden' : ''}">
-          <div>
-            <div class="muted-text">Đang đếm ngược</div>
-            <div id="rest-clock-val" class="rest-clock tabular">${formatClockMMSS(remaining)}</div>
           </div>
-          <div style="display:flex;gap:8px">
-            <button type="button" class="btn-secondary" data-rest-adjust="-15">-15s</button>
-            <button type="button" class="btn-secondary" data-rest-adjust="15">+15s</button>
-            <button type="button" class="btn-secondary" id="btn-rest-stop">Dừng</button>
+        </section>
+
+        <!-- Daily Aim Fitness Ring -->
+        <div class="aim-bar">
+          <div class="aim-left">
+            <svg class="ring-svg" viewBox="0 0 50 50" aria-hidden="true">
+              <circle class="ring-track" cx="25" cy="25" r="${ringRadius}" />
+              <circle
+                class="ring-fill ${aimPct >= 100 ? 'ring-fill--done' : ''}"
+                cx="25"
+                cy="25"
+                r="${ringRadius}"
+                stroke-dasharray="${ringCirc.toFixed(1)}"
+                stroke-dashoffset="${ringOffset.toFixed(1)}"
+              />
+            </svg>
+            <div>
+              <div style="font-weight:800;font-size:0.95rem" class="tabular">
+                Aim: ${todayTotalEx} / ${aim} ${unitLabel} (${aimPct}%)
+              </div>
+              <div class="muted-text tabular">
+                ${aimPct >= 100 ? 'Hoàn thành mục tiêu hôm nay!' : `Còn ${Math.max(0, aim - todayTotalEx)} ${unitLabel} để đạt Aim`}
+              </div>
+            </div>
           </div>
-        </div>
-      </section>
-
-      <!-- Today's Sets with iOS Swipe Actions -->
-      <section class="card" aria-label="Các hiệp tập hôm nay">
-        <div class="section-header">
-          <h2 class="section-title">Hiệp tập hôm nay (${todaySets.length})</h2>
-          <span class="muted-text">Vuốt phải: Lặp lại &bull; Vuốt trái: Xóa</span>
+          <button type="button" class="aim-edit-btn" id="btn-open-aim-modal">
+            ${ICONS.target}
+            <span>Đặt Aim</span>
+          </button>
         </div>
 
-        ${
-          todaySets.length === 0
-            ? '<p class="muted-text" style="margin:4px 0">Chưa có hiệp tập nào hôm nay. Hãy hoàn thành hiệp đầu tiên!</p>'
-            : `<div class="sets-list">
-                ${todaySets
-                  .map((s) => {
-                    const ex = resolveExercise(s.exerciseId, this.customExercises);
-                    const srcLabel =
-                      s.source === 'ai' ? 'AI Camera' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
-                    return `
-                      <div class="swipe-row" data-set-id="${esc(s.id)}">
-                        <div class="swipe-bg" aria-hidden="true">
-                          <div class="swipe-action-bg swipe-action-bg--repeat">${ICONS.repeat} Lặp lại</div>
-                          <div class="swipe-action-bg swipe-action-bg--delete">${ICONS.trash} Xóa</div>
-                        </div>
-                        <div class="swipe-front">
-                          <div class="set-meta">
-                            <span class="set-title">${esc(ex.name)}</span>
-                            <span class="set-time tabular">${formatTimeHHMM(s.timestamp)} &bull; ${srcLabel}</span>
+        <!-- Mode Segmented Control -->
+        <div class="segmented" role="tablist" aria-label="Chế độ đếm">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${this.workoutMode === 'manual'}"
+            class="segmented-btn ${this.workoutMode === 'manual' ? 'segmented-btn--active' : ''}"
+            data-mode="manual"
+          >
+            ${ICONS.hand}
+            <span>Đếm Thủ Công</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${this.workoutMode === 'camera'}"
+            class="segmented-btn ${this.workoutMode === 'camera' ? 'segmented-btn--active' : ''}"
+            data-mode="camera"
+          >
+            ${ICONS.camera}
+            <span>AI Camera</span>
+          </button>
+        </div>
+
+        <!-- Manual Panel -->
+        <section class="card ${this.workoutMode === 'manual' ? '' : 'hidden'}" aria-label="Bộ đếm thủ công">
+          <div class="counter-display">
+            <div class="counter-exercise-label">${esc(activeEx.name)} &bull; ${esc(activeEx.subtitle)}</div>
+            <div id="manual-rep-value" class="counter-number tabular" aria-live="polite">
+              ${isHold ? formatClockMMSS(this.pendingReps) : this.pendingReps}
+            </div>
+            <div class="counter-sub tabular">Kỷ lục: <strong>${prEx}${isHold ? 's' : ''}</strong>/hiệp &bull; Phím âm lượng +/- hỗ trợ</div>
+          </div>
+
+          <!-- Weight / Difficulty Tag Chips -->
+          <div class="exercise-strip" role="group" aria-label="Mức tạ hoặc độ khó">
+            ${WEIGHT_TAGS.map(
+              (tag) => `
+              <button
+                type="button"
+                class="tag-chip ${this.activeTag === tag ? 'tag-chip--active' : ''}"
+                data-weight-tag="${esc(tag)}"
+              >
+                ${esc(tag)}
+              </button>
+            `
+            ).join('')}
+          </div>
+
+          ${
+            isHold
+              ? `<div class="manual-grid">
+                  <button type="button" class="btn-rep btn-rep--minus" data-delta="-5">-5s</button>
+                  <button type="button" class="btn-rep btn-rep--plus" data-delta="10">+10s</button>
+                  <button type="button" class="btn-rep btn-rep--plus" data-delta="30">+30s</button>
+                  <button type="button" class="btn-rep btn-rep--plus" id="btn-toggle-manual-hold">
+                    ${this.manualHoldRunning ? 'Dừng' : 'Chạy'}
+                  </button>
+                </div>`
+              : `<div class="manual-grid">
+                  <button type="button" class="btn-rep btn-rep--minus" data-delta="-1" aria-label="Giảm 1 rep">-1</button>
+                  <button type="button" class="btn-rep btn-rep--plus" data-delta="1" aria-label="Cộng 1 rep">+1</button>
+                  <button type="button" class="btn-rep btn-rep--plus" data-delta="5" aria-label="Cộng 5 rep">+5</button>
+                  <button type="button" class="btn-rep btn-rep--plus" data-delta="10" aria-label="Cộng 10 rep">+10</button>
+                </div>`
+          }
+
+          <button
+            type="button"
+            class="btn-primary-cta"
+            data-action="save-set"
+            ${this.pendingReps <= 0 ? 'disabled' : ''}
+          >
+            ${ICONS.check}
+            <span>Lưu hiệp tập (Save Set)</span>
+          </button>
+        </section>
+
+        <!-- AI Camera Panel -->
+        <section class="card ${this.workoutMode === 'camera' ? '' : 'hidden'}" aria-label="AI Camera đếm reps">
+          <div class="section-header">
+            <h2 class="section-title">${esc(activeEx.name)} &mdash; AI Pose Anti-Cheat</h2>
+            <div style="display:flex;gap:6px">
+              ${([0, 3, 5, 10] as const)
+                .map(
+                  (d) => `
+                <button
+                  type="button"
+                  class="tag-chip tabular ${this.settings.setupDelaySec === d ? 'tag-chip--active' : ''}"
+                  data-delay-sec="${d}"
+                >
+                  ${d === 0 ? 'Ngay' : `${d}s`}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="camera-stage" id="camera-stage-host">
+            <div class="camera-hud-top">
+              <div class="hud-badge" id="hud-status-badge">${esc(this.lastTick?.statusText ?? 'AI Offline • Pose Lite')}</div>
+              <div class="hud-rep-box">
+                <div class="hud-rep-val tabular" id="hud-rep-val">${isHold ? formatClockMMSS(this.pendingReps) : this.pendingReps}</div>
+                <div class="hud-rep-lbl">${isHold ? 'GIÂY' : 'REPS'}</div>
+              </div>
+            </div>
+            <div class="camera-hud-bottom">
+              <div class="rom-row">
+                <span id="hud-angle-text" class="tabular">Góc khớp: --°</span>
+                <span id="hud-rom-pct" class="tabular">0%</span>
+              </div>
+              <div class="rom-track"><div class="rom-fill" id="hud-rom-fill"></div></div>
+              <div class="muted-text">${esc(poseCfg?.hint ?? 'Giữ toàn thân trong khung hình')}</div>
+            </div>
+            <div class="camera-countdown-overlay hidden" id="camera-countdown-overlay">
+              <div class="countdown-big tabular" id="camera-countdown-num">3</div>
+              <div style="font-weight:800">Chuẩn bị vào vị trí...</div>
+            </div>
+            <div class="camera-placeholder ${this.cameraStatus === 'running' ? 'hidden' : ''}" id="camera-placeholder">
+              ${ICONS.camera}
+              <p id="camera-placeholder-msg" class="muted-text">${esc(this.cameraMessage)}</p>
+            </div>
+          </div>
+
+          <div class="camera-actions-row">
+            <button type="button" class="btn-secondary" id="btn-toggle-camera">
+              ${this.cameraActive ? 'Tạm dừng AI' : 'Bật Camera AI'}
+            </button>
+            <button type="button" class="btn-secondary" id="btn-reset-ai">Đặt lại 0</button>
+          </div>
+
+          <button
+            type="button"
+            class="btn-primary-cta"
+            data-action="save-set"
+            ${this.pendingReps <= 0 ? 'disabled' : ''}
+          >
+            ${ICONS.check}
+            <span>Lưu hiệp tập (Save Set)</span>
+          </button>
+        </section>
+
+        <!-- Rest Timer -->
+        <section class="card" aria-label="Đồng hồ nghỉ giữa hiệp">
+          <div class="section-header">
+            <h2 class="section-title">${ICONS.timer} Nghỉ giữa hiệp (Rest Timer)</h2>
+            <span class="muted-text">Tự chạy khi lưu hiệp</span>
+          </div>
+
+          <div class="rest-presets">
+            ${([60, 90, 120] as const)
+              .map(
+                (sec) => `
+              <button
+                type="button"
+                class="rest-pill tabular ${this.settings.restPresetSec === sec ? 'rest-pill--active' : ''}"
+                data-rest-start="${sec}"
+              >
+                ${sec}s
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          <div id="rest-live-row" class="rest-live-row ${remaining <= 0 ? 'hidden' : ''}">
+            <div>
+              <div class="muted-text">Đang đếm ngược nền</div>
+              <div id="rest-clock-val" class="rest-clock tabular">${formatClockMMSS(remaining)}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn-secondary" data-rest-adjust="30">+30s</button>
+              <button type="button" class="btn-secondary" id="btn-rest-next" style="background:var(--color-accent);color:var(--color-on-accent)">Vào hiệp tiếp</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Today's Sets with iOS Swipe Actions -->
+        <section class="card" aria-label="Các hiệp tập hôm nay">
+          <div class="section-header">
+            <h2 class="section-title">Hiệp tập hôm nay (${todaySets.length})</h2>
+            <span class="muted-text">Vuốt phải: Lặp lại &bull; Vuốt trái: Xóa</span>
+          </div>
+
+          ${
+            todaySets.length === 0
+              ? '<p class="muted-text" style="margin:4px 0">Chưa có hiệp tập nào hôm nay. Hãy hoàn thành hiệp đầu tiên!</p>'
+              : `<div class="sets-list">
+                  ${todaySets
+                    .map((s) => {
+                      const ex = resolveExercise(s.exerciseId, this.customExercises);
+                      const srcLabel =
+                        s.source === 'ai' ? 'AI Camera' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
+                      const isPr = this.todayPrSetIds.has(s.id);
+                      const u = ex.trackingType === 'hold' ? 's' : ' reps';
+                      return `
+                        <div class="swipe-row" data-set-id="${esc(s.id)}">
+                          <div class="swipe-bg" aria-hidden="true">
+                            <div class="swipe-action-bg swipe-action-bg--repeat">${ICONS.repeat} Lặp lại</div>
+                            <div class="swipe-action-bg swipe-action-bg--delete">${ICONS.trash} Xóa</div>
                           </div>
-                          <div class="set-right">
-                            <span class="set-reps-badge tabular">${s.reps} reps</span>
-                            <button type="button" class="icon-action-btn" data-repeat-id="${esc(s.id)}" aria-label="Lặp lại hiệp ${s.reps} reps ${esc(ex.name)}">${ICONS.repeat}</button>
-                            <button type="button" class="icon-action-btn icon-action-btn--danger" data-delete-id="${esc(s.id)}" aria-label="Xóa hiệp ${s.reps} reps ${esc(ex.name)}">${ICONS.trash}</button>
+                          <div class="swipe-front">
+                            <div class="set-meta">
+                              <span class="set-title">${esc(ex.name)}</span>
+                              <span class="set-time tabular">
+                                ${formatTimeHHMM(s.timestamp)} &bull; ${srcLabel}
+                                ${s.tag ? `<span class="tag-inline">${esc(s.tag)}</span>` : ''}
+                                ${isPr ? '<span class="pr-badge">Kỷ lục mới!</span>' : ''}
+                              </span>
+                            </div>
+                            <div class="set-right">
+                              <span class="set-reps-badge tabular">${s.reps}${u}</span>
+                              <button type="button" class="icon-action-btn" data-repeat-id="${esc(s.id)}" aria-label="Lặp lại hiệp ${esc(ex.name)}">${ICONS.repeat}</button>
+                              <button type="button" class="icon-action-btn icon-action-btn--danger" data-delete-id="${esc(s.id)}" aria-label="Xóa hiệp ${esc(ex.name)}">${ICONS.trash}</button>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    `;
-                  })
-                  .join('')}
-              </div>`
-        }
-      </section>
+                      `;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </section>
+      </div>
     `;
   }
 
   private renderStatsTab(): string {
     const todayTotal = getTodayTotalReps(this.sets);
-    const todayCount = getTodaySets(this.sets).length;
+    const streak = getWorkoutStreak(this.sets);
     const activeEx = this.getActiveExercise();
     const activePr = getExercisePR(this.sets, activeEx.id);
     const series = getLast7DaysSeries(this.sets);
+    const heatmap = getMonthlyHeatmap(this.sets);
     const maxVal = Math.max(10, ...series.map((p) => p.totalReps));
     const hasAnyData = series.some((p) => p.totalReps > 0);
     const allExercises = this.getAllExercises();
+    const todayKey = toLocalDateKey();
 
     const svgW = 320;
     const svgH = 156;
@@ -672,75 +1165,244 @@ export class GymCountApp {
     const maxBarH = 92;
 
     return `
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <span class="kpi-val tabular" style="color:var(--color-primary)">${todayTotal}</span>
-          <span class="kpi-lbl">Reps hôm nay</span>
+      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-val tabular" style="color:var(--color-primary)">${todayTotal}</span>
+            <span class="kpi-lbl">Hôm nay</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-val tabular" style="color:#FDBA74">${streak} ngày</span>
+            <span class="kpi-lbl">Chuỗi tập liên tiếp</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-val tabular" style="color:#4ADE80">${activePr}</span>
+            <span class="kpi-lbl">PR ${esc(activeEx.name)}</span>
+          </div>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-val tabular">${todayCount}</span>
-          <span class="kpi-lbl">Hiệp hôm nay</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-val tabular" style="color:#4ADE80">${activePr}</span>
-          <span class="kpi-lbl">PR ${esc(activeEx.name)}</span>
-        </div>
-      </div>
 
-      <section class="card" aria-label="Biểu đồ tiến độ 7 ngày">
-        <div class="section-header">
-          <h2 class="section-title">Tiến độ 7 ngày gần nhất</h2>
-          <span class="muted-text tabular">Tổng ${series.reduce((s, p) => s + p.totalReps, 0)} reps</span>
-        </div>
+        <section class="card" aria-label="Biểu đồ tiến độ 7 ngày">
+          <div class="section-header">
+            <h2 class="section-title">Tiến độ 7 ngày gần nhất</h2>
+            <span class="muted-text tabular">Tổng ${series.reduce((s, p) => s + p.totalReps, 0)}</span>
+          </div>
+
+          ${
+            !hasAnyData
+              ? '<p class="muted-text">Chưa có dữ liệu tập luyện trong 7 ngày qua.</p>'
+              : `<div class="chart-wrap">
+                  <svg viewBox="0 0 ${svgW} ${svgH}" width="100%" role="img" aria-label="Biểu đồ cột tổng số reps 7 ngày qua">
+                    ${series
+                      .map((pt, idx) => {
+                        const x = startX + idx * (barW + gap);
+                        const barH = pt.totalReps > 0 ? Math.max(8, Math.round((pt.totalReps / maxVal) * maxBarH)) : 4;
+                        const y = baseLineY - barH;
+                        const isToday = idx === series.length - 1;
+                        const fill = pt.totalReps === 0 ? '#334155' : isToday ? '#22C55E' : '#F97316';
+                        return `
+                          <g>
+                            <text x="${x + barW / 2}" y="${y - 6}" text-anchor="middle" fill="#F8FAFC" font-size="11" font-weight="700">${pt.totalReps || ''}</text>
+                            <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="6" fill="${fill}" />
+                            <text x="${x + barW / 2}" y="146" text-anchor="middle" fill="${isToday ? '#4ADE80' : '#CBD5E1'}" font-size="10.5" font-weight="${isToday ? '800' : '600'}">${esc(pt.label)}</text>
+                          </g>
+                        `;
+                      })
+                      .join('')}
+                  </svg>
+                </div>`
+          }
+        </section>
+
+        <!-- Monthly Heatmap -->
+        <section class="card" aria-label="Lịch nhiệt cường độ tháng này">
+          <div class="section-header">
+            <h2 class="section-title">${ICONS.flame} Lịch nhiệt tháng này</h2>
+            <span class="muted-text">Ít &rarr; Nhiều</span>
+          </div>
+          <div class="heatmap-grid">
+            ${heatmap
+              .map(
+                (cell) => `
+              <div
+                class="heat-cell heat-lvl-${cell.level}"
+                title="${esc(cell.dateKey)}: ${cell.totalReps}"
+                aria-label="Ngày ${cell.dayOfMonth}: ${cell.totalReps} reps"
+                style="${cell.dateKey === todayKey ? 'border:2px solid #F8FAFC;' : ''}"
+              >
+                <span class="tabular">${cell.dayOfMonth}</span>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </section>
+
+        <!-- PR Board -->
+        <section class="card" aria-label="Bảng kỷ lục cá nhân">
+          <div class="section-header">
+            <h2 class="section-title">${ICONS.trophy} Kỷ lục cá nhân &amp; Aim</h2>
+          </div>
+          <div class="pr-list">
+            ${allExercises
+              .map((ex) => {
+                const pr = getExercisePR(this.sets, ex.id);
+                const todayEx = getTodayTotalReps(this.sets, Date.now(), ex.id);
+                const aim = getExerciseAim(ex.id, this.aims, this.customExercises);
+                const u = ex.trackingType === 'hold' ? 's' : '';
+                return `
+                  <div class="pr-row">
+                    <div>
+                      <div style="font-weight:700">${esc(ex.name)}</div>
+                      <div class="muted-text tabular">Hôm nay: ${todayEx}/${aim}${u}</div>
+                    </div>
+                    <span class="set-reps-badge tabular">PR ${pr}${u}</span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+
+        <!-- Backup Export / Import -->
+        <section class="card" aria-label="Sao lưu và khôi phục dữ liệu">
+          <h2 class="section-title">Sao lưu dữ liệu Offline (.json)</h2>
+          <p class="muted-text" style="margin:0">Xuất toàn bộ lịch sử tập, Aim và Kho ảnh để không mất dữ liệu khi cài lại app.</p>
+          <div class="camera-actions-row">
+            <button type="button" class="btn-secondary" id="btn-export-backup">
+              ${ICONS.download}
+              <span>Xuất .json</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-import-backup">
+              ${ICONS.upload}
+              <span>Nhập .json</span>
+            </button>
+            <input type="file" accept=".json,application/json" id="input-import-backup" class="hidden" />
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderVaultTab(): string {
+    const beforePhoto = this.photos.find((p) => p.id === this.beforePhotoId);
+    const afterPhoto = this.photos.find((p) => p.id === this.afterPhotoId);
+    const beforeSrc = beforePhoto ? this.photoSrcCache.get(beforePhoto.id) ?? '' : '';
+    const afterSrc = afterPhoto ? this.photoSrcCache.get(afterPhoto.id) ?? '' : '';
+
+    return `
+      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+        <section class="card" aria-label="Check-in ảnh tiến độ hôm nay">
+          <div class="section-header">
+            <h2 class="section-title">${ICONS.vault} Kho Ảnh Tiến Độ (100% Offline)</h2>
+            <span class="muted-text tabular">${this.photos.length} ảnh</span>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 2fr;gap:10px">
+            <label style="display:flex;flex-direction:column;gap:4px">
+              <span class="setting-desc">Cân nặng (kg)</span>
+              <input type="number" step="0.1" min="20" max="300" class="input-field" id="vault-weight-input" placeholder="68.5" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px">
+              <span class="setting-desc">Ghi chú hôm nay</span>
+              <input type="text" maxlength="60" class="input-field" id="vault-note-input" placeholder="Pump ngực, siết cơ..." />
+            </label>
+          </div>
+
+          <div class="camera-actions-row">
+            <button type="button" class="btn-primary-cta" id="btn-vault-camera" ${this.vaultBusy ? 'disabled' : ''}>
+              ${ICONS.camera}
+              <span>Chụp ảnh</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-vault-gallery" ${this.vaultBusy ? 'disabled' : ''}>
+              ${ICONS.vault}
+              <span>Thư viện</span>
+            </button>
+          </div>
+        </section>
 
         ${
-          !hasAnyData
-            ? '<p class="muted-text">Chưa có dữ liệu tập luyện trong 7 ngày qua. Hãy lưu hiệp tập đầu tiên để xem biểu đồ!</p>'
-            : `<div class="chart-wrap">
-                <svg viewBox="0 0 ${svgW} ${svgH}" width="100%" role="img" aria-label="Biểu đồ cột tổng số reps 7 ngày qua">
-                  ${series
-                    .map((pt, idx) => {
-                      const x = startX + idx * (barW + gap);
-                      const barH = pt.totalReps > 0 ? Math.max(8, Math.round((pt.totalReps / maxVal) * maxBarH)) : 4;
-                      const y = baseLineY - barH;
-                      const isToday = idx === series.length - 1;
-                      const fill = pt.totalReps === 0 ? '#334155' : isToday ? '#22C55E' : '#F97316';
+          this.photos.length >= 2 && beforePhoto && afterPhoto
+            ? `<section class="card" aria-label="So sánh Trước và Sau">
+                <div class="section-header">
+                  <h2 class="section-title">${ICONS.sliders} So sánh Trước &ndash; Sau</h2>
+                  <span class="muted-text tabular">${this.compareSplitPct}%</span>
+                </div>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <label style="display:flex;flex-direction:column;gap:4px">
+                    <span class="setting-desc">Ngày Trước</span>
+                    <select class="input-field" id="select-before-photo">
+                      ${this.photos
+                        .map(
+                          (p) =>
+                            `<option value="${esc(p.id)}" ${p.id === beforePhoto.id ? 'selected' : ''}>${esc(p.dateKey)}${p.weightKg ? ` (${p.weightKg}kg)` : ''}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px">
+                    <span class="setting-desc">Ngày Sau</span>
+                    <select class="input-field" id="select-after-photo">
+                      ${this.photos
+                        .map(
+                          (p) =>
+                            `<option value="${esc(p.id)}" ${p.id === afterPhoto.id ? 'selected' : ''}>${esc(p.dateKey)}${p.weightKg ? ` (${p.weightKg}kg)` : ''}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </label>
+                </div>
+
+                <div class="ba-viewport" id="ba-viewport" style="--split:${this.compareSplitPct}%">
+                  <img class="ba-img" data-photo-id="${esc(beforePhoto.id)}" src="${esc(beforeSrc)}" alt="Ảnh Trước ${esc(beforePhoto.dateKey)}" />
+                  <div class="ba-after-wrap" id="ba-after-wrap">
+                    <img class="ba-img" data-photo-id="${esc(afterPhoto.id)}" src="${esc(afterSrc)}" alt="Ảnh Sau ${esc(afterPhoto.dateKey)}" />
+                  </div>
+                  <div class="ba-divider" id="ba-divider"><div class="ba-handle">${ICONS.sliders}</div></div>
+                  <span class="ba-label ba-label--before">Trước: ${esc(beforePhoto.dateKey)}</span>
+                  <span class="ba-label ba-label--after">Sau: ${esc(afterPhoto.dateKey)}</span>
+                </div>
+
+                <label style="display:flex;flex-direction:column;gap:4px">
+                  <span class="setting-desc">Thanh trượt so sánh</span>
+                  <input type="range" min="0" max="100" value="${this.compareSplitPct}" id="ba-range-slider" aria-label="Thanh trượt so sánh Trước Sau" />
+                </label>
+              </section>`
+            : ''
+        }
+
+        <section class="card" aria-label="Dòng thời gian ảnh tiến độ">
+          <h2 class="section-title">Dòng thời gian check-in</h2>
+          ${
+            this.photos.length === 0
+              ? '<p class="muted-text" style="margin:0">Chưa có ảnh check-in nào. Chụp 1 tấm sau buổi tập để theo dõi hình thể offline!</p>'
+              : `<div class="photo-grid">
+                  ${this.photos
+                    .map((p) => {
+                      const cached = this.photoSrcCache.get(p.id) ?? '';
                       return `
-                        <g>
-                          <text x="${x + barW / 2}" y="${y - 6}" text-anchor="middle" fill="#F8FAFC" font-size="11" font-weight="700">${pt.totalReps || ''}</text>
-                          <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="6" fill="${fill}" />
-                          <text x="${x + barW / 2}" y="146" text-anchor="middle" fill="${isToday ? '#4ADE80' : '#CBD5E1'}" font-size="10.5" font-weight="${isToday ? '800' : '600'}">${esc(pt.label)}</text>
-                        </g>
+                        <article class="photo-card">
+                          <img class="photo-thumb" data-photo-id="${esc(p.id)}" src="${esc(cached)}" alt="Ảnh tiến độ ${esc(p.dateKey)}" />
+                          <div class="photo-meta">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+                              <strong class="tabular" style="font-size:0.86rem">${esc(p.dateKey)}</strong>
+                              <button type="button" class="icon-action-btn icon-action-btn--danger" data-delete-photo="${esc(p.id)}" aria-label="Xóa ảnh ${esc(p.dateKey)}" style="min-width:36px;min-height:36px">
+                                ${ICONS.trash}
+                              </button>
+                            </div>
+                            <div class="muted-text tabular">
+                              ${p.weightKg ? `${p.weightKg}kg &bull; ` : ''}${p.totalRepsThatDay} reps
+                            </div>
+                            ${p.note ? `<div class="muted-text" style="font-size:0.78rem">${esc(p.note)}</div>` : ''}
+                          </div>
+                        </article>
                       `;
                     })
                     .join('')}
-                </svg>
-              </div>`
-        }
-      </section>
-
-      <section class="card" aria-label="Kỷ lục cá nhân PR">
-        <div class="section-header">
-          <h2 class="section-title">${ICONS.trophy} Kỷ lục cá nhân (PR / 1 hiệp)</h2>
-        </div>
-        <div class="pr-list">
-          ${allExercises
-            .map((ex) => {
-              const pr = getExercisePR(this.sets, ex.id);
-              const todayEx = getTodayTotalReps(this.sets, Date.now(), ex.id);
-              return `
-                <div class="pr-row">
-                  <div>
-                    <div style="font-weight:700">${esc(ex.name)}</div>
-                    <div class="muted-text tabular">Hôm nay: ${todayEx} reps</div>
-                  </div>
-                  <span class="set-reps-badge tabular">${pr} reps</span>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-      </section>
+                </div>`
+          }
+        </section>
+      </div>
     `;
   }
 
@@ -750,126 +1412,194 @@ export class GymCountApp {
     const timeVal = `${String(this.settings.dailyReminderHour).padStart(2, '0')}:${String(this.settings.dailyReminderMinute).padStart(2, '0')}`;
 
     return `
-      <section class="card" aria-label="Cài đặt phản hồi">
-        <h2 class="section-title">Âm thanh &amp; Phản hồi</h2>
+      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+        <section class="card" aria-label="Cài đặt phản hồi và điều khiển">
+          <h2 class="section-title">Âm thanh, Haptic &amp; Phím tắt</h2>
 
-        <div class="setting-row">
-          <div class="setting-info">
-            <span class="setting-title">Âm thanh hoàn thành rep</span>
-            <span class="setting-desc">Phát pop_ding.wav khi đủ chu kỳ</span>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Âm thanh hoàn thành rep</span>
+              <span class="setting-desc">Phát pop_ding.wav khi đủ biên độ chuẩn</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.soundEnabled}" aria-label="Bật tắt âm thanh" class="switch" data-toggle="soundEnabled">
+              <span class="switch-knob"></span>
+            </button>
           </div>
-          <button type="button" role="switch" aria-checked="${this.settings.soundEnabled}" aria-label="Bật tắt âm thanh" class="switch" data-toggle="soundEnabled">
-            <span class="switch-knob"></span>
-          </button>
-        </div>
 
-        <div class="setting-row">
-          <div class="setting-info">
-            <span class="setting-title">Rung Haptic Feedback</span>
-            <span class="setting-desc">Rung iPhone mỗi khi cộng rep hoặc lưu hiệp</span>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Rung Haptic Feedback</span>
+              <span class="setting-desc">Rung đồng bộ khi đếm rep, đạt PR và vuốt</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.hapticsEnabled}" aria-label="Bật tắt rung haptic" class="switch" data-toggle="hapticsEnabled">
+              <span class="switch-knob"></span>
+            </button>
           </div>
-          <button type="button" role="switch" aria-checked="${this.settings.hapticsEnabled}" aria-label="Bật tắt rung haptic" class="switch" data-toggle="hapticsEnabled">
-            <span class="switch-knob"></span>
-          </button>
-        </div>
 
-        <div class="setting-row">
-          <div class="setting-info">
-            <span class="setting-title">Tự bật đồng hồ nghỉ sau khi lưu</span>
-            <span class="setting-desc">Chạy ngay Rest Timer &amp; thông báo iOS</span>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Tự bật Rest Timer sau khi lưu hiệp</span>
+              <span class="setting-desc">Chạy đếm ngược nền kèm thông báo iOS</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.autoStartRestTimer}" aria-label="Tự động bật đồng hồ nghỉ" class="switch" data-toggle="autoStartRestTimer">
+              <span class="switch-knob"></span>
+            </button>
           </div>
-          <button type="button" role="switch" aria-checked="${this.settings.autoStartRestTimer}" aria-label="Tự động bật đồng hồ nghỉ" class="switch" data-toggle="autoStartRestTimer">
-            <span class="switch-knob"></span>
-          </button>
-        </div>
-      </section>
 
-      <section class="card" aria-label="Thông báo lịch tập iOS">
-        <h2 class="section-title">${ICONS.bell} Nhắc lịch tập hàng ngày (Native iOS)</h2>
-
-        <div class="setting-row">
-          <div class="setting-info">
-            <span class="setting-title">Bật nhắc nhở hàng ngày</span>
-            <span class="setting-desc">Kèm nút hành động nhanh "Bắt đầu tập"</span>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Phím tắt tăng/giảm âm lượng (+/-)</span>
+              <span class="setting-desc">Nhấn phím âm lượng/remote Bluetooth để đếm không cần nhìn</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.volumeShortcutEnabled}" aria-label="Bật tắt phím âm lượng" class="switch" data-toggle="volumeShortcutEnabled">
+              <span class="switch-knob"></span>
+            </button>
           </div>
-          <button type="button" role="switch" aria-checked="${this.settings.dailyReminderEnabled}" aria-label="Bật tắt nhắc lịch tập" class="switch" data-toggle="dailyReminderEnabled">
-            <span class="switch-knob"></span>
-          </button>
-        </div>
+        </section>
 
-        <label style="display:flex;flex-direction:column;gap:6px">
-          <span class="setting-desc">Giờ nhắc tập</span>
-          <input type="time" class="input-field" id="input-reminder-time" value="${timeVal}" />
-        </label>
-      </section>
+        <section class="card" aria-label="Thông báo lịch tập iOS">
+          <h2 class="section-title">${ICONS.bell} Nhắc lịch tập hàng ngày (Native iOS)</h2>
 
-      <section class="card" aria-label="Cập nhật OTA và Phiên bản">
-        <div class="section-header">
-          <h2 class="section-title">Phiên bản &amp; OTA Update</h2>
-          <span class="stat-pill tabular">v${esc(version)}</span>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-info">
-            <span class="setting-title">Tự động kiểm tra OTA khi mở app</span>
-            <span class="setting-desc">Timeout 4 giây, tự khôi phục nếu lỗi sau 3 giây</span>
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Bật nhắc nhở hàng ngày</span>
+              <span class="setting-desc">Kèm nút hành động nhanh "Bắt đầu tập"</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.dailyReminderEnabled}" aria-label="Bật tắt nhắc lịch tập" class="switch" data-toggle="dailyReminderEnabled">
+              <span class="switch-knob"></span>
+            </button>
           </div>
-          <button type="button" role="switch" aria-checked="${this.settings.otaAutoCheck}" aria-label="Tự kiểm tra OTA" class="switch" data-toggle="otaAutoCheck">
-            <span class="switch-knob"></span>
+
+          <label style="display:flex;flex-direction:column;gap:6px">
+            <span class="setting-desc">Giờ nhắc tập</span>
+            <input type="time" class="input-field" id="input-reminder-time" value="${timeVal}" />
+          </label>
+        </section>
+
+        <section class="card" aria-label="Cập nhật OTA và Phiên bản">
+          <div class="section-header">
+            <h2 class="section-title">Phiên bản &amp; OTA Update</h2>
+            <span class="stat-pill tabular">v${esc(version)}</span>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Tự động kiểm tra OTA khi mở app</span>
+              <span class="setting-desc">Timeout 4 giây, tự rollback nếu lỗi sau 3 giây</span>
+            </div>
+            <button type="button" role="switch" aria-checked="${this.settings.otaAutoCheck}" aria-label="Tự kiểm tra OTA" class="switch" data-toggle="otaAutoCheck">
+              <span class="switch-knob"></span>
+            </button>
+          </div>
+
+          <label style="display:flex;flex-direction:column;gap:6px">
+            <span class="setting-desc">URL GitHub Pages OTA</span>
+            <input type="url" class="input-field" id="input-ota-url" value="${esc(this.settings.otaBaseUrl)}" placeholder="https://username.github.io/repo/" />
+          </label>
+
+          <div class="muted-text" id="ota-status-line">Trạng thái: ${esc(ota.lastStatus)}</div>
+
+          <button type="button" class="btn-secondary" id="btn-check-ota" ${this.otaBusy ? 'disabled' : ''}>
+            ${ICONS.refresh}
+            <span>${this.otaBusy ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật OTA'}</span>
           </button>
-        </div>
-
-        <label style="display:flex;flex-direction:column;gap:6px">
-          <span class="setting-desc">URL GitHub Pages OTA (tự nhận từ git remote)</span>
-          <input type="url" class="input-field" id="input-ota-url" value="${esc(this.settings.otaBaseUrl)}" placeholder="https://username.github.io/repo/" />
-        </label>
-
-        <div class="muted-text" id="ota-status-line">Trạng thái: ${esc(ota.lastStatus)}</div>
-
-        <button type="button" class="btn-secondary" id="btn-check-ota" ${this.otaBusy ? 'disabled' : ''}>
-          ${ICONS.refresh}
-          <span>${this.otaBusy ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật OTA'}</span>
-        </button>
-      </section>
+        </section>
+      </div>
     `;
   }
 
-  private renderCustomModal(): string {
-    if (!this.customModalOpen) return '';
-    return `
-      <div class="modal-backdrop" id="custom-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="custom-modal-title">
-        <form class="modal-sheet" id="custom-exercise-form">
-          <div class="section-header">
-            <h2 class="section-title" id="custom-modal-title">Thêm bài tập tùy chỉnh</h2>
-            <button type="button" class="icon-action-btn" id="btn-close-custom-modal" aria-label="Đóng hộp thoại">${ICONS.close}</button>
-          </div>
+  private renderModals(): string {
+    if (this.customModalOpen) {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="custom-modal-title">
+          <form class="modal-sheet" id="custom-exercise-form">
+            <div class="section-header">
+              <h2 class="section-title" id="custom-modal-title">Thêm bài tập tùy chỉnh</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Đóng hộp thoại">${ICONS.close}</button>
+            </div>
 
-          <label style="display:flex;flex-direction:column;gap:6px">
-            <span class="setting-title">Tên bài tập *</span>
-            <input type="text" class="input-field" id="custom-name-input" placeholder="Ví dụ: Chin-up, Pike Push-up..." maxlength="40" />
-          </label>
+            <label style="display:flex;flex-direction:column;gap:6px">
+              <span class="setting-title">Tên bài tập *</span>
+              <input type="text" class="input-field" id="custom-name-input" placeholder="Ví dụ: Bulgarian Split Squat..." maxlength="40" />
+            </label>
 
-          <label style="display:flex;flex-direction:column;gap:6px">
-            <span class="setting-title">Chế độ nhận diện AI</span>
-            <select class="input-field" id="custom-preset-select">
-              <option value="manual">Chỉ đếm thủ công</option>
-              <option value="pullup">Nhóm Kéo xà (góc khuỷu kéo lên)</option>
-              <option value="pushup">Nhóm Chống đẩy (góc khuỷu đẩy)</option>
-              <option value="dip">Nhóm Xà kép (góc khuỷu Dip)</option>
-              <option value="situp">Nhóm Gập bụng (góc hông)</option>
-              <option value="squat">Nhóm Squat (góc gối)</option>
-            </select>
-          </label>
+            <label style="display:flex;flex-direction:column;gap:6px">
+              <span class="setting-title">Nhóm cơ</span>
+              <select class="input-field" id="custom-group-select">
+                ${MUSCLE_GROUPS.map(
+                  (g) => `<option value="${g.id}" ${g.id === this.activeGroup ? 'selected' : ''}>${esc(g.name)}</option>`
+                ).join('')}
+              </select>
+            </label>
 
-          ${this.customModalError ? `<div class="error-text" role="alert">${esc(this.customModalError)}</div>` : ''}
+            <label style="display:flex;flex-direction:column;gap:6px">
+              <span class="setting-title">Kiểu đếm</span>
+              <select class="input-field" id="custom-tracking-select">
+                <option value="reps">Đếm số lần (Reps)</option>
+                <option value="hold">Giữ tĩnh theo giây (Hold)</option>
+              </select>
+            </label>
 
-          <button type="submit" class="btn-primary-cta">
-            ${ICONS.plus}
-            <span>Tạo bài tập</span>
-          </button>
-        </form>
-      </div>
-    `;
+            <label style="display:flex;flex-direction:column;gap:6px">
+              <span class="setting-title">AI Camera nhận diện</span>
+              <select class="input-field" id="custom-preset-select">
+                <option value="manual">Chỉ đếm thủ công</option>
+                <option value="pullup">Nhóm Kéo xà (Lưng)</option>
+                <option value="pushup">Nhóm Chống đẩy (Ngực)</option>
+                <option value="dip">Nhóm Xà kép (Tay sau)</option>
+                <option value="curl">Nhóm Gập tạ (Tay trước)</option>
+                <option value="lateral_raise">Nhóm Nâng vai (Vai)</option>
+                <option value="squat">Nhóm Squat (Chân)</option>
+                <option value="plank">Giữ tĩnh Plank (giây)</option>
+              </select>
+            </label>
+
+            ${this.customModalError ? `<div class="error-text" role="alert">${esc(this.customModalError)}</div>` : ''}
+
+            <button type="submit" class="btn-primary-cta">
+              ${ICONS.plus}
+              <span>Tạo bài tập</span>
+            </button>
+          </form>
+        </div>
+      `;
+    }
+
+    if (this.aimModalOpen) {
+      const ex = this.getActiveExercise();
+      const currentAim = getExerciseAim(ex.id, this.aims, this.customExercises);
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="aim-modal-title">
+          <form class="modal-sheet" id="aim-form">
+            <div class="section-header">
+              <h2 class="section-title" id="aim-modal-title">Mục tiêu ngày (Aim): ${esc(ex.name)}</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Đóng hộp thoại">${ICONS.close}</button>
+            </div>
+
+            <div class="rest-presets">
+              ${[20, 40, 60, 100, 150]
+                .map(
+                  (v) =>
+                    `<button type="button" class="rest-pill tabular" data-aim-preset="${v}">${v}${ex.trackingType === 'hold' ? 's' : ''}</button>`
+                )
+                .join('')}
+            </div>
+
+            <label style="display:flex;flex-direction:column;gap:6px">
+              <span class="setting-title">Số lượng mục tiêu (${ex.trackingType === 'hold' ? 'giây' : 'reps'})</span>
+              <input type="number" min="5" max="1000" class="input-field" id="aim-value-input" value="${currentAim}" />
+            </label>
+
+            <button type="submit" class="btn-primary-cta">
+              ${ICONS.check}
+              <span>Lưu mục tiêu Aim</span>
+            </button>
+          </form>
+        </div>
+      `;
+    }
+
+    return '';
   }
 
   private ensureVideoNodesAttached(): void {
@@ -907,7 +1637,7 @@ export class GymCountApp {
 
       front.addEventListener('pointerdown', (e) => {
         if ((e.target as HTMLElement).closest('button')) return;
-        if (e.clientX < 20) return; // Preserve iOS system edge back gesture
+        if (e.clientX < 20) return;
         startX = e.clientX;
         startY = e.clientY;
         dx = 0;
@@ -952,15 +1682,60 @@ export class GymCountApp {
     });
   }
 
+  private bindBeforeAfterSlider(): void {
+    const viewport = this.root.querySelector<HTMLElement>('#ba-viewport');
+    const range = this.root.querySelector<HTMLInputElement>('#ba-range-slider');
+    if (!viewport || !range) return;
+
+    const applySplit = (pct: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      this.compareSplitPct = clamped;
+      viewport.style.setProperty('--split', `${clamped}%`);
+      range.value = String(clamped);
+    };
+
+    range.addEventListener('input', () => {
+      applySplit(Number.parseInt(range.value, 10));
+    });
+
+    let dragging = false;
+    const updateFromPointer = (clientX: number) => {
+      const rect = viewport.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((clientX - rect.left) / rect.width) * 100;
+      applySplit(pct);
+    };
+
+    viewport.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      viewport.setPointerCapture(e.pointerId);
+      updateFromPointer(e.clientX);
+    });
+    viewport.addEventListener('pointermove', (e) => {
+      if (dragging) updateFromPointer(e.clientX);
+    });
+    viewport.addEventListener('pointerup', () => {
+      dragging = false;
+    });
+    viewport.addEventListener('pointercancel', () => {
+      dragging = false;
+    });
+  }
+
   private bindEvents(): void {
     this.root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.dataset.tab as AppTab;
-        if (nextTab !== 'workout' && this.cameraActive) {
-          this.stopCamera();
-        }
+        if (nextTab !== 'workout' && this.cameraActive) this.stopCamera();
         this.activeTab = nextTab;
         this.render();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-group-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = btn.dataset.groupId as MuscleGroupId | undefined;
+        if (gid) this.switchMuscleGroup(gid);
       });
     });
 
@@ -970,11 +1745,17 @@ export class GymCountApp {
       });
     });
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    this.root.querySelectorAll<HTMLButtonElement>('[data-weight-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mode = btn.dataset.mode as WorkoutMode;
-        this.switchMode(mode);
+        const tag = btn.dataset.weightTag ?? '';
+        this.activeTag = this.activeTag === tag ? '' : tag;
+        void playTapHaptic(this.settings.hapticsEnabled);
+        this.render();
       });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => this.switchMode(btn.dataset.mode as WorkoutMode));
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-delta]').forEach((btn) => {
@@ -984,8 +1765,21 @@ export class GymCountApp {
       });
     });
 
+    this.root.querySelector('#btn-toggle-manual-hold')?.addEventListener('click', () => {
+      this.toggleManualHold();
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="save-set"]').forEach((btn) => {
       btn.addEventListener('click', () => this.saveCurrentSet());
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-delay-sec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const delay = Number.parseInt(btn.dataset.delaySec ?? '3', 10) as 0 | 3 | 5 | 10;
+        this.settings = { ...this.settings, setupDelaySec: delay };
+        void saveSettings(this.settings);
+        this.render();
+      });
     });
 
     this.root.querySelector('#btn-toggle-camera')?.addEventListener('click', () => {
@@ -1020,7 +1814,10 @@ export class GymCountApp {
       });
     });
 
-    this.root.querySelector('#btn-rest-stop')?.addEventListener('click', () => this.stopRestTimer());
+    this.root.querySelector('#btn-rest-next')?.addEventListener('click', () => {
+      this.stopRestTimer();
+      this.showToast('Sẵn sàng vào hiệp tiếp!');
+    });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-delete-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1034,6 +1831,7 @@ export class GymCountApp {
       });
     });
 
+    // Modals
     this.root.querySelector('#btn-open-custom-modal')?.addEventListener('click', () => {
       this.customModalOpen = true;
       this.customModalError = '';
@@ -1041,59 +1839,128 @@ export class GymCountApp {
       this.root.querySelector<HTMLInputElement>('#custom-name-input')?.focus();
     });
 
-    this.root.querySelector('#btn-close-custom-modal')?.addEventListener('click', () => {
+    this.root.querySelector('#btn-open-aim-modal')?.addEventListener('click', () => {
+      this.aimModalOpen = true;
+      this.render();
+      this.root.querySelector<HTMLInputElement>('#aim-value-input')?.focus();
+    });
+
+    this.root.querySelector('#btn-close-modals')?.addEventListener('click', () => {
       this.customModalOpen = false;
+      this.aimModalOpen = false;
       this.render();
     });
 
-    this.root.querySelector('#custom-modal-backdrop')?.addEventListener('click', (e) => {
+    this.root.querySelector('#modal-backdrop')?.addEventListener('click', (e) => {
       if (e.target === e.currentTarget) {
         this.customModalOpen = false;
-        this.render();
-      }
-    });
-
-    this.root.querySelector('#custom-modal-backdrop')?.addEventListener('keydown', (e) => {
-      if ((e as KeyboardEvent).key === 'Escape') {
-        this.customModalOpen = false;
+        this.aimModalOpen = false;
         this.render();
       }
     });
 
     this.root.querySelector('#custom-exercise-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const nameInput = this.root.querySelector<HTMLInputElement>('#custom-name-input');
-      const presetSelect = this.root.querySelector<HTMLSelectElement>('#custom-preset-select');
-      const name = nameInput?.value.trim() ?? '';
+      const name = this.root.querySelector<HTMLInputElement>('#custom-name-input')?.value.trim() ?? '';
       if (!name) {
         this.customModalError = 'Vui lòng nhập tên bài tập.';
         this.render();
-        this.root.querySelector<HTMLInputElement>('#custom-name-input')?.focus();
         return;
       }
-      const preset = (presetSelect?.value ?? 'manual') as PosePresetId;
+      const group = (this.root.querySelector<HTMLSelectElement>('#custom-group-select')?.value ??
+        this.activeGroup) as MuscleGroupId;
+      const tracking = (this.root.querySelector<HTMLSelectElement>('#custom-tracking-select')?.value ??
+        'reps') as TrackingType;
+      const preset = (this.root.querySelector<HTMLSelectElement>('#custom-preset-select')?.value ??
+        'manual') as PosePresetId;
+
       const newEx: ExerciseDefinition = {
         id: `custom_${Date.now()}`,
         name,
         subtitle: preset === 'manual' ? 'Tùy chỉnh' : `AI: ${preset}`,
+        muscleGroup: group,
         posePreset: preset,
+        trackingType: tracking,
+        defaultAim: tracking === 'hold' ? 90 : 40,
         isCustom: true
       };
+
       this.customExercises = [...this.customExercises, newEx];
+      this.activeGroup = group;
       this.activeExerciseId = newEx.id;
       this.customModalOpen = false;
       this.customModalError = '';
       void saveCustomExercises(this.customExercises);
-      this.showToast(`Đã thêm bài tập "${name}"`);
+      this.showToast(`Đã thêm "${name}"`);
       this.render();
     });
 
-    // Settings switches & inputs
+    this.root.querySelectorAll<HTMLButtonElement>('[data-aim-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = this.root.querySelector<HTMLInputElement>('#aim-value-input');
+        if (input && btn.dataset.aimPreset) input.value = btn.dataset.aimPreset;
+      });
+    });
+
+    this.root.querySelector('#aim-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = Number.parseInt(
+        this.root.querySelector<HTMLInputElement>('#aim-value-input')?.value ?? '0',
+        10
+      );
+      if (Number.isFinite(val) && val >= 5) {
+        this.aims = { ...this.aims, [this.activeExerciseId]: val };
+        void saveAims(this.aims);
+        this.showToast('Đã cập nhật mục tiêu Aim');
+      }
+      this.aimModalOpen = false;
+      this.render();
+    });
+
+    // Stats backup
+    this.root.querySelector('#btn-export-backup')?.addEventListener('click', () => {
+      this.exportBackupFile();
+    });
+    this.root.querySelector('#btn-import-backup')?.addEventListener('click', () => {
+      this.root.querySelector<HTMLInputElement>('#input-import-backup')?.click();
+    });
+    this.root.querySelector<HTMLInputElement>('#input-import-backup')?.addEventListener('change', (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (file) this.importBackupFile(file);
+    });
+
+    // Photo Vault
+    this.root.querySelector('#btn-vault-camera')?.addEventListener('click', () => {
+      void this.handleAddPhoto('camera');
+    });
+    this.root.querySelector('#btn-vault-gallery')?.addEventListener('click', () => {
+      void this.handleAddPhoto('gallery');
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-delete-photo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.deletePhoto) void this.handleDeletePhoto(btn.dataset.deletePhoto);
+      });
+    });
+    this.root.querySelector<HTMLSelectElement>('#select-before-photo')?.addEventListener('change', (e) => {
+      this.beforePhotoId = (e.target as HTMLSelectElement).value;
+      this.render();
+    });
+    this.root.querySelector<HTMLSelectElement>('#select-after-photo')?.addEventListener('change', (e) => {
+      this.afterPhotoId = (e.target as HTMLSelectElement).value;
+      this.render();
+    });
+
+    // Settings
     this.root.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const key = btn.dataset.toggle as keyof Pick<
           AppSettings,
-          'soundEnabled' | 'hapticsEnabled' | 'autoStartRestTimer' | 'dailyReminderEnabled' | 'otaAutoCheck'
+          | 'soundEnabled'
+          | 'hapticsEnabled'
+          | 'autoStartRestTimer'
+          | 'volumeShortcutEnabled'
+          | 'dailyReminderEnabled'
+          | 'otaAutoCheck'
         >;
         this.settings = { ...this.settings, [key]: !this.settings[key] };
         void saveSettings(this.settings);
@@ -1109,26 +1976,20 @@ export class GymCountApp {
     });
 
     this.root.querySelector<HTMLInputElement>('#input-reminder-time')?.addEventListener('change', (e) => {
-      const val = (e.target as HTMLInputElement).value;
-      const [hStr, mStr] = val.split(':');
+      const [hStr, mStr] = (e.target as HTMLInputElement).value.split(':');
       const hour = Number.parseInt(hStr, 10);
       const minute = Number.parseInt(mStr, 10);
       if (Number.isFinite(hour) && Number.isFinite(minute)) {
         this.settings = { ...this.settings, dailyReminderHour: hour, dailyReminderMinute: minute };
         void saveSettings(this.settings);
         if (this.settings.dailyReminderEnabled) {
-          void syncDailyReminderNotification({
-            enabled: true,
-            hour,
-            minute
-          });
+          void syncDailyReminderNotification({ enabled: true, hour, minute });
         }
       }
     });
 
     this.root.querySelector<HTMLInputElement>('#input-ota-url')?.addEventListener('change', (e) => {
-      const url = (e.target as HTMLInputElement).value.trim();
-      this.settings = { ...this.settings, otaBaseUrl: url };
+      this.settings = { ...this.settings, otaBaseUrl: (e.target as HTMLInputElement).value.trim() };
       void saveSettings(this.settings);
     });
 
@@ -1143,10 +2004,10 @@ export class GymCountApp {
     });
 
     this.bindSwipeRows();
+    this.bindBeforeAfterSlider();
   }
 
   public render(): void {
-    // Detach video/canvas before replacing innerHTML so active MediaStream isn't disrupted
     if (this.videoEl?.parentElement) this.videoEl.remove();
     if (this.canvasEl?.parentElement) this.canvasEl.remove();
 
@@ -1155,7 +2016,9 @@ export class GymCountApp {
         ? this.renderWorkoutTab()
         : this.activeTab === 'stats'
           ? this.renderStatsTab()
-          : this.renderSettingsTab();
+          : this.activeTab === 'vault'
+            ? this.renderVaultTab()
+            : this.renderSettingsTab();
 
     this.root.innerHTML = `
       <div class="app-shell">
@@ -1172,12 +2035,16 @@ export class GymCountApp {
             ${ICONS.chart}
             <span>Thống kê</span>
           </button>
+          <button type="button" class="tab-btn ${this.activeTab === 'vault' ? 'tab-btn--active' : ''}" data-tab="vault" aria-current="${this.activeTab === 'vault' ? 'page' : 'false'}">
+            ${ICONS.vault}
+            <span>Kho Ảnh</span>
+          </button>
           <button type="button" class="tab-btn ${this.activeTab === 'settings' ? 'tab-btn--active' : ''}" data-tab="settings" aria-current="${this.activeTab === 'settings' ? 'page' : 'false'}">
             ${ICONS.settings}
             <span>Cài đặt</span>
           </button>
         </nav>
-        ${this.renderCustomModal()}
+        ${this.renderModals()}
         <div id="app-toast" class="toast ${this.toastMessage ? '' : 'hidden'}" role="status" aria-live="polite">${esc(this.toastMessage)}</div>
       </div>
     `;
@@ -1185,6 +2052,8 @@ export class GymCountApp {
     if (this.activeTab === 'workout') {
       this.ensureVideoNodesAttached();
       this.updateCameraHud();
+    } else if (this.activeTab === 'vault') {
+      void this.hydrateVisibleVaultImages();
     }
     this.bindEvents();
   }
