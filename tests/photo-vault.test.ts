@@ -44,10 +44,10 @@ describe('progress photo vault (in-app Directory.Data only)', () => {
     expect(usedDirectory).toBe(Directory.Data);
     expect(entry.fileName.endsWith('.webp')).toBe(true);
     expect(entry.totalRepsThatDay).toBe(145);
+    expect(entry.inlineDataUrl).toBeUndefined();
     expect(files.has(`${Directory.Data}:${VAULT_DIR}/${entry.fileName}`)).toBe(true);
 
-    const srcWithoutInline = { ...entry, inlineDataUrl: undefined };
-    const loaded = await loadVaultPhotoSrc(srcWithoutInline, mockFs, true);
+    const loaded = await loadVaultPhotoSrc(entry, mockFs, true);
     expect(loaded).toBe('data:image/webp;base64,QUJDRA==');
 
     await deleteVaultPhotoFile(entry, mockFs, true);

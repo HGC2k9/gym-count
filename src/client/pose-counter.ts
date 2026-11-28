@@ -1,5 +1,10 @@
 import * as ort from 'onnxruntime-web';
-import type { BuiltinPosePreset, TrackingType } from './types';
+import type {
+  AiPreferredSide,
+  AiSensitivity,
+  BuiltinPosePreset,
+  TrackingType
+} from './types';
 
 export const RTMPOSE_MODEL_W = 192;
 export const RTMPOSE_MODEL_H = 256;
@@ -80,6 +85,8 @@ export interface RepTickResult {
   angleDeg: number | null;
   romProgress: number;
   activeTriplet: JointTriplet | null;
+  avgConfidence: number;
+  fps?: number;
   statusText: string;
 }
 
@@ -506,9 +513,21 @@ export class RepCounterEngine {
   private baseline: Baseline | null = null;
   private peakReachedWithValidForm = false;
   private lockedSide: 'left' | 'right' | null = null;
+  private sensitivity: AiSensitivity;
+  private preferredSide: AiPreferredSide;
 
-  constructor(preset: BuiltinPosePreset) {
+  constructor(
+    preset: BuiltinPosePreset,
+    options: { sensitivity?: AiSensitivity; preferredSide?: AiPreferredSide } = {}
+  ) {
     this.config = EXERCISE_POSE_CONFIGS[preset];
+    this.sensitivity = options.sensitivity ?? 'strict';
+    this.preferredSide = options.preferredSide ?? 'auto';
+  }
+
+  setOptions(options: { sensitivity?: AiSensitivity; preferredSide?: AiPreferredSide }): void {
+    if (options.sensitivity) this.sensitivity = options.sensitivity;
+    if (options.preferredSide) this.preferredSide = options.preferredSide;
   }
 
   setExercise(preset: BuiltinPosePreset): void {
@@ -748,18 +767,24 @@ export class RepCounterEngine {
         angleDeg: this.smoothedAngle === null ? null : Math.round(this.smoothedAngle),
         romProgress: 0,
         activeTriplet: null,
+        avgConfidence: 0,
         statusText: 'Đứng vào khung hình để AI nhận diện'
       };
     }
+
+    const sideHint =
+      this.phase === 'active' || this.phase === 'peak' || this.phase === 'holding'
+        ? this.lockedSide
+        : this.preferredSide === 'auto'
+          ? null
+          : this.preferredSide;
 
     const picked = pickBestSide(
       landmarks,
       this.config.leftTriplet,
       this.config.rightTriplet,
       this.config.minVisibility,
-      this.phase === 'active' || this.phase === 'peak' || this.phase === 'holding'
-        ? this.lockedSide
-        : null
+      sideHint
     );
 
     if (!picked) {
@@ -777,9 +802,20 @@ export class RepCounterEngine {
         angleDeg: this.smoothedAngle === null ? null : Math.round(this.smoothedAngle),
         romProgress: 0,
         activeTriplet: null,
+        avgConfidence: 0,
         statusText: 'Chưa thấy rõ khớp tập'
       };
     }
+
+    const avgConfidence = Math.min(
+      100,
+      Math.max(
+        0,
+        Math.round(
+          (picked.triplet.reduce((acc, idx) => acc + (landmarks[idx]?.visibility ?? 1), 0) / 3) * 100
+        )
+      )
+    );
 
     this.lockedSide = picked.side;
     this.smoothedAngle =
@@ -809,6 +845,7 @@ export class RepCounterEngine {
           angleDeg: Math.round(angle),
           romProgress: 1,
           activeTriplet: picked.triplet,
+          avgConfidence,
           statusText: `Giữ chuẩn form • ${sec}s`
         };
       }
@@ -827,11 +864,25 @@ export class RepCounterEngine {
         angleDeg: Math.round(angle),
         romProgress: 0,
         activeTriplet: picked.triplet,
+        avgConfidence,
         statusText: posture.warning ?? 'Tạm dừng — vào đúng tư thế'
       };
     }
 
-    const { startAngle, peakAngle, direction } = this.config;
+    const { startAngle: rawStart, peakAngle: rawPeak, direction } = this.config;
+    const startAngle =
+      this.sensitivity === 'easy'
+        ? direction === 'decreasing'
+          ? rawStart - 8
+          : rawStart + 8
+        : rawStart;
+    const peakAngle =
+      this.sensitivity === 'easy'
+        ? direction === 'decreasing'
+          ? rawPeak + 12
+          : rawPeak - 12
+        : rawPeak;
+
     const isStart = direction === 'decreasing' ? angle >= startAngle : angle <= startAngle;
     const isPeak = direction === 'decreasing' ? angle <= peakAngle : angle >= peakAngle;
     const isFinish =
@@ -860,6 +911,7 @@ export class RepCounterEngine {
         angleDeg: Math.round(angle),
         romProgress,
         activeTriplet: picked.triplet,
+        avgConfidence,
         statusText: posture.warning ?? 'Sai tư thế'
       };
     }
@@ -962,6 +1014,7 @@ export class RepCounterEngine {
       angleDeg: Math.round(angle),
       romProgress,
       activeTriplet: picked.triplet,
+      avgConfidence,
       statusText
     };
   }
@@ -1083,16 +1136,38 @@ export class AiCameraController {
   private lastTick: RepTickResult | null = null;
   private inferring = false;
   private lastInferAtMs = 0;
+  private prevTickPerfMs = 0;
+  private measuredFps = 0;
   private running = false;
+  private facingMode: 'user' | 'environment' = 'user';
   private engine: RepCounterEngine;
 
-  constructor(preset: BuiltinPosePreset) {
-    this.engine = new RepCounterEngine(preset);
+  constructor(
+    preset: BuiltinPosePreset,
+    options: { sensitivity?: AiSensitivity; preferredSide?: AiPreferredSide } = {}
+  ) {
+    this.engine = new RepCounterEngine(preset, options);
   }
 
   setExercise(preset: BuiltinPosePreset): void {
     this.engine.setExercise(preset);
     this.smoothedPose = null;
+  }
+
+  setAiOptions(options: { sensitivity?: AiSensitivity; preferredSide?: AiPreferredSide }): void {
+    this.engine.setOptions(options);
+  }
+
+  setFacingMode(mode: 'user' | 'environment'): void {
+    this.facingMode = mode;
+  }
+
+  getFacingMode(): 'user' | 'environment' {
+    return this.facingMode;
+  }
+
+  isMirrored(): boolean {
+    return this.facingMode === 'user';
   }
 
   resetReps(): void {
@@ -1149,22 +1224,43 @@ export class AiCameraController {
     this.running = true;
     callbacks.onStatus('loading', 'Đang nạp RTMPose AI offline...');
 
+    const openCameraStream = async () => {
+      const tryOnce = async () => {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: this.facingMode,
+              width: { ideal: 640 },
+              height: { ideal: 480 }
+            },
+            audio: false
+          });
+        } catch {
+          return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      };
+
+      let lastErr: unknown;
+      for (const delayMs of [0, 180, 350]) {
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        if (!this.running) throw new Error('Stopped');
+        try {
+          return await tryOnce();
+        } catch (err) {
+          lastErr = err;
+          const name = err instanceof Error ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+        }
+      }
+      throw lastErr;
+    };
+
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Thiết bị không hỗ trợ camera WebRTC');
       }
 
-      const [stream] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: 'user',
-            width: { ideal: 640 },
-            height: { ideal: 480 }
-          },
-          audio: false
-        }),
-        this.ensureSession()
-      ]);
+      const [stream] = await Promise.all([openCameraStream(), this.ensureSession()]);
 
       if (!this.running) {
         for (const t of stream.getTracks()) t.stop();
@@ -1181,6 +1277,8 @@ export class AiCameraController {
         this.prepCanvas = document.createElement('canvas');
       }
 
+      this.prevTickPerfMs = 0;
+      this.measuredFps = 0;
       callbacks.onStatus('running', 'RTMPose AI sẵn sàng');
       const ctx = canvas.getContext('2d');
 
@@ -1211,7 +1309,16 @@ export class AiCameraController {
             meta
           );
           const pts = this.smoothKeypoints(rawPts);
+          const nowPerf = performance.now();
+          if (this.prevTickPerfMs > 0) {
+            const instFps = 1000 / Math.max(16, nowPerf - this.prevTickPerfMs);
+            this.measuredFps =
+              this.measuredFps === 0 ? instFps : this.measuredFps * 0.7 + instFps * 0.3;
+          }
+          this.prevTickPerfMs = nowPerf;
+
           const tick = this.engine.update(pts, Date.now());
+          tick.fps = Math.round(this.measuredFps);
           this.lastTick = tick;
           callbacks.onTick(tick);
         } catch {
@@ -1236,7 +1343,14 @@ export class AiCameraController {
           }
 
           if (ctx && this.smoothedPose && this.lastTick) {
-            drawPoseOverlay(ctx, this.smoothedPose, canvas.width, canvas.height, this.lastTick, true);
+            drawPoseOverlay(
+              ctx,
+              this.smoothedPose,
+              canvas.width,
+              canvas.height,
+              this.lastTick,
+              this.isMirrored()
+            );
           }
 
           if (

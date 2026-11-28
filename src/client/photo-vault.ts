@@ -151,7 +151,8 @@ export async function saveCompressedVaultPhoto(options: {
     mimeType: options.compressed.mimeType,
     ...(options.note?.trim() ? { note: options.note.trim() } : {}),
     totalRepsThatDay: options.totalRepsThatDay,
-    inlineDataUrl: options.compressed.dataUrl
+    // Keep Capacitor Preferences (iOS UserDefaults) lean by omitting inlineDataUrl on native platforms
+    ...(!isNative ? { inlineDataUrl: options.compressed.dataUrl } : {})
   };
 }
 

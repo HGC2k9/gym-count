@@ -182,4 +182,44 @@ describe('OTA updater & 3s auto-rollback', () => {
     expect(writtenFiles.size).toBe(0);
     expect(calls.setBasePath).toEqual([]);
   });
+
+  it('skips unchanged 29.52MB WASM model assets matching cachedHashes during OTA apply', async () => {
+    const wasmHash = 'deadbeef1234';
+    const manifest = {
+      version: '2.2.1',
+      buildTime: '2026-11-28T10:00:00Z',
+      otaBaseUrl: 'https://hgc2k9.github.io/gym-count/',
+      files: [
+        { path: 'index.html', sha256: 'idx1', size: 120 },
+        { path: 'models/rtmpose/ort-wasm-simd-threaded.jsep.wasm', sha256: wasmHash, size: 29520971 }
+      ]
+    };
+
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes('version.json')) {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      if (s.includes('index.html') && s.startsWith('https://')) {
+        return new Response('<html>v2.2.1</html>', { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const { deps, writtenFiles, calls } = makeMemoryOtaDeps({
+      fetchFn: fetchMock as unknown as typeof fetch
+    });
+    deps.writeState({
+      ...deps.readState(),
+      cachedHashes: {
+        'models/rtmpose/ort-wasm-simd-threaded.jsep.wasm': wasmHash
+      }
+    });
+
+    const res = await checkAndApplyOtaUpdate('https://hgc2k9.github.io/gym-count/', deps);
+    expect(res.status).toBe('updated');
+    expect(writtenFiles.has('index.html')).toBe(true);
+    expect(writtenFiles.has('models/rtmpose/ort-wasm-simd-threaded.jsep.wasm')).toBe(false);
+    expect(calls.setBasePath).toEqual(['/var/mobile/Containers/Data/ota-current']);
+  });
 });

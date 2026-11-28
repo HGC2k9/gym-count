@@ -259,9 +259,43 @@ describe('RepCounterEngine (COCO-17 RTMPose Anti-Cheat)', () => {
     const held = engine.update(goodPlank, 3000);
     expect(held.phase).toBe('holding');
     expect(held.holdSeconds).toBe(2);
+    expect(held.avgConfidence).toBeGreaterThanOrEqual(80);
 
     const paused = engine.update(standingPose, 4000);
     expect(paused.formQuality).toBe('invalid');
     expect(paused.holdSeconds).toBe(2);
+  });
+
+  it('supports easy sensitivity relaxed peak thresholds and preferred side', () => {
+    const easyEngine = new RepCounterEngine('squat', {
+      sensitivity: 'easy',
+      preferredSide: 'left'
+    });
+    let t = 1000;
+    const stand = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.5, y: 0.22 },
+      [COCO.L_HIP]: { x: 0.5, y: 0.5 },
+      [COCO.L_KNEE]: { x: 0.5, y: 0.72 },
+      [COCO.L_ANKLE]: { x: 0.5, y: 0.92 }
+    });
+    // Squat at ~110 deg (strict peakAngle=102 rejects it, easy peakAngle=114 counts it)
+    const moderateSquat = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.48, y: 0.35 },
+      [COCO.L_HIP]: { x: 0.46, y: 0.63 },
+      [COCO.L_KNEE]: { x: 0.58, y: 0.72 },
+      [COCO.L_ANKLE]: { x: 0.52, y: 0.92 }
+    });
+
+    const strictEngine = new RepCounterEngine('squat', { sensitivity: 'strict' });
+    let st = 1000;
+    for (let i = 0; i < 3; i += 1) strictEngine.update(stand, (st += 120));
+    for (let i = 0; i < 4; i += 1) strictEngine.update(moderateSquat, (st += 120));
+    for (let i = 0; i < 4; i += 1) strictEngine.update(stand, (st += 120));
+    expect(strictEngine.getReps()).toBe(0);
+
+    for (let i = 0; i < 3; i += 1) easyEngine.update(stand, (t += 120));
+    for (let i = 0; i < 4; i += 1) easyEngine.update(moderateSquat, (t += 120));
+    for (let i = 0; i < 4; i += 1) easyEngine.update(stand, (t += 120));
+    expect(easyEngine.getReps()).toBe(1);
   });
 });

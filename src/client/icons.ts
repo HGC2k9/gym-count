@@ -72,5 +72,11 @@ export const ICONS = {
   ),
   chevronLeft: svg('<path d="m15 18-6-6 6-6"/>', 20),
   chevronRight: svg('<path d="m9 18 6-6-6-6"/>', 20),
+  edit: svg(
+    '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+    18
+  ),
+  pause: svg('<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>', 18),
+  play: svg('<polygon points="6 3 20 12 6 21 6 3"/>', 18),
   close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', 20)
 } as const;

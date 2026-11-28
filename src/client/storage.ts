@@ -1,12 +1,14 @@
 import { Preferences } from '@capacitor/preferences';
 import { resolveExercise } from './exercises';
 import type {
+  AppLanguage,
   AppSettings,
   BackupPayload,
   DailySeriesPoint,
   ExerciseDefinition,
   HeatmapDay,
   ProgressPhotoEntry,
+  TrackingType,
   WorkoutSet
 } from './types';
 
@@ -15,7 +17,8 @@ export const STORAGE_KEYS = {
   CUSTOM_EXERCISES: 'gymcount.custom_exercises.v1',
   AIMS: 'gymcount.aims.v1',
   PHOTOS: 'gymcount.photos.v1',
-  SETTINGS: 'gymcount.settings.v1'
+  SETTINGS: 'gymcount.settings.v1',
+  REST_ENDS_AT: 'gymcount.rest_ends_at.v1'
 } as const;
 
 export interface PreferencesAdapter {
@@ -34,6 +37,7 @@ export interface PersistedState {
 export function getDefaultSettings(): AppSettings {
   const defaultOta = typeof __OTA_BASE_URL__ === 'string' ? __OTA_BASE_URL__ : '';
   return {
+    language: 'vi',
     soundEnabled: true,
     hapticsEnabled: true,
     autoStartRestTimer: true,
@@ -42,7 +46,9 @@ export function getDefaultSettings(): AppSettings {
     dailyReminderHour: 18,
     dailyReminderMinute: 0,
     otaAutoCheck: true,
-    otaBaseUrl: defaultOta
+    otaBaseUrl: defaultOta,
+    aiSensitivity: 'strict',
+    aiPreferredSide: 'auto'
   };
 }
 
@@ -246,6 +252,38 @@ export async function saveSettings(
   await persistKey(STORAGE_KEYS.SETTINGS, settings, prefs);
 }
 
+export function loadPersistedRestEndsAt(): number | null {
+  const raw = readLocalCache(STORAGE_KEYS.REST_ENDS_AT);
+  if (!raw) return null;
+  const val = Number.parseInt(raw, 10);
+  if (!Number.isFinite(val) || val <= Date.now()) {
+    writeLocalCache(STORAGE_KEYS.REST_ENDS_AT, '');
+    return null;
+  }
+  return val;
+}
+
+export async function saveRestEndsAt(
+  endsAtMs: number | null,
+  prefs: PreferencesAdapter = Preferences
+): Promise<void> {
+  const val = endsAtMs && endsAtMs > Date.now() ? String(endsAtMs) : '';
+  writeLocalCache(STORAGE_KEYS.REST_ENDS_AT, val);
+  await prefs.set({ key: STORAGE_KEYS.REST_ENDS_AT, value: val }).catch(() => {});
+}
+
+export async function clearAllAppData(prefs: PreferencesAdapter = Preferences): Promise<void> {
+  const defaults = getDefaultSettings();
+  await Promise.all([
+    persistKey(STORAGE_KEYS.SETS, [], prefs),
+    persistKey(STORAGE_KEYS.CUSTOM_EXERCISES, [], prefs),
+    persistKey(STORAGE_KEYS.AIMS, {}, prefs),
+    persistKey(STORAGE_KEYS.PHOTOS, [], prefs),
+    persistKey(STORAGE_KEYS.SETTINGS, defaults, prefs),
+    saveRestEndsAt(null, prefs)
+  ]);
+}
+
 export function createWorkoutSet(
   exerciseId: string,
   reps: number,
@@ -287,9 +325,22 @@ export function getTodaySets(
 export function getTodayTotalReps(
   sets: readonly WorkoutSet[],
   nowMs = Date.now(),
-  exerciseId?: string
+  exerciseId?: string,
+  customExercises: readonly ExerciseDefinition[] = []
 ): number {
-  return getTodaySets(sets, nowMs, exerciseId).reduce((sum, s) => sum + s.reps, 0);
+  return getTodaySets(sets, nowMs, exerciseId)
+    .filter((s) => exerciseId || resolveExercise(s.exerciseId, customExercises).trackingType === 'reps')
+    .reduce((sum, s) => sum + s.reps, 0);
+}
+
+export function getTodayTotalHoldSeconds(
+  sets: readonly WorkoutSet[],
+  nowMs = Date.now(),
+  customExercises: readonly ExerciseDefinition[] = []
+): number {
+  return getTodaySets(sets, nowMs)
+    .filter((s) => resolveExercise(s.exerciseId, customExercises).trackingType === 'hold')
+    .reduce((sum, s) => sum + s.reps, 0);
 }
 
 /** Dynamically compute the all-time single-set Personal Record from current sets. */
@@ -375,22 +426,43 @@ export function getWorkoutStreak(sets: readonly WorkoutSet[], nowMs = Date.now()
   return streak;
 }
 
-/** Generate calendar heatmap cells for the current month. */
+export interface HeatmapOptions {
+  year?: number;
+  month?: number;
+  exerciseId?: string;
+  customExercises?: readonly ExerciseDefinition[];
+  trackingType?: TrackingType;
+}
+
+/** Generate Monday-first (T2–CN) calendar heatmap cells for a given month with leading pad cells. */
 export function getMonthlyHeatmap(
   sets: readonly WorkoutSet[],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options: HeatmapOptions = {}
 ): HeatmapDay[] {
-  const now = new Date(nowMs);
-  const year = now.getFullYear();
-  const month = now.getMonth();
+  const ref = new Date(nowMs);
+  const year = options.year ?? ref.getFullYear();
+  const month = options.month ?? ref.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const firstDow = new Date(year, month, 1).getDay(); // 0=Sun..6=Sat
+  const leadingPads = (firstDow + 6) % 7; // Mon=0..Sun=6
+  const customEx = options.customExercises ?? [];
+  const targetType = options.trackingType ?? 'reps';
 
   const totals = new Map<string, number>();
   for (const s of sets) {
+    if (options.exerciseId) {
+      if (s.exerciseId !== options.exerciseId) continue;
+    } else if (resolveExercise(s.exerciseId, customEx).trackingType !== targetType) {
+      continue;
+    }
     totals.set(s.dateKey, (totals.get(s.dateKey) ?? 0) + s.reps);
   }
 
   const cells: HeatmapDay[] = [];
+  for (let p = 0; p < leadingPads; p += 1) {
+    cells.push({ dateKey: '', dayOfMonth: 0, totalReps: 0, level: 0, isPad: true });
+  }
   for (let day = 1; day <= daysInMonth; day += 1) {
     const key = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const totalReps = totals.get(key) ?? 0;
@@ -410,17 +482,32 @@ export function getMonthlyHeatmap(
 }
 
 const WEEKDAY_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'] as const;
+const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export interface SeriesOptions {
+  customExercises?: readonly ExerciseDefinition[];
+  trackingType?: TrackingType;
+  language?: AppLanguage;
+}
 
 export function getLast7DaysSeries(
   sets: readonly WorkoutSet[],
   nowMs = Date.now(),
-  exerciseId?: string
+  exerciseId?: string,
+  options: SeriesOptions = {}
 ): DailySeriesPoint[] {
   const points: DailySeriesPoint[] = [];
   const byDay = new Map<string, { reps: number; count: number }>();
+  const customEx = options.customExercises ?? [];
+  const targetType = options.trackingType ?? 'reps';
+  const lang = options.language ?? 'vi';
 
   for (const s of sets) {
-    if (exerciseId && s.exerciseId !== exerciseId) continue;
+    if (exerciseId) {
+      if (s.exerciseId !== exerciseId) continue;
+    } else if (resolveExercise(s.exerciseId, customEx).trackingType !== targetType) {
+      continue;
+    }
     const prev = byDay.get(s.dateKey) ?? { reps: 0, count: 0 };
     prev.reps += s.reps;
     prev.count += 1;
@@ -433,9 +520,10 @@ export function getLast7DaysSeries(
     d.setDate(d.getDate() - offset);
     const key = toLocalDateKey(d.getTime());
     const entry = byDay.get(key) ?? { reps: 0, count: 0 };
+    const weekdays = lang === 'en' ? WEEKDAY_EN : WEEKDAY_VI;
     points.push({
       dateKey: key,
-      label: offset === 0 ? 'Hôm nay' : WEEKDAY_VI[d.getDay()],
+      label: offset === 0 ? (lang === 'en' ? 'Today' : 'Hôm nay') : weekdays[d.getDay()],
       totalReps: entry.reps,
       setCount: entry.count
     });

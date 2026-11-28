@@ -66,7 +66,12 @@ export interface ProgressPhotoEntry {
   inlineDataUrl?: string;
 }
 
+export type AppLanguage = 'vi' | 'en';
+export type AiSensitivity = 'strict' | 'easy';
+export type AiPreferredSide = 'auto' | 'left' | 'right';
+
 export interface AppSettings {
+  language: AppLanguage;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   autoStartRestTimer: boolean;
@@ -76,6 +81,8 @@ export interface AppSettings {
   dailyReminderMinute: number;
   otaAutoCheck: boolean;
   otaBaseUrl: string;
+  aiSensitivity: AiSensitivity;
+  aiPreferredSide: AiPreferredSide;
 }
 
 export interface DailySeriesPoint {
@@ -90,6 +97,7 @@ export interface HeatmapDay {
   dayOfMonth: number;
   totalReps: number;
   level: 0 | 1 | 2 | 3 | 4;
+  isPad?: boolean;
 }
 
 export interface BackupPayload {

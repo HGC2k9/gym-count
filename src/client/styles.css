@@ -1154,7 +1154,8 @@ select:focus-visible {
   object-fit: cover;
   display: block;
   background: #020617;
-  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .vault-card-delete {
@@ -1431,13 +1432,166 @@ input[type='time'] {
   background: #020617;
   color: var(--color-foreground);
   border: 1px solid var(--color-border);
-  padding: 10px 16px;
+  padding: 9px 15px;
   border-radius: 999px;
   font-size: 0.86rem;
   font-weight: 700;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 24px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   text-align: center;
+}
+
+.toast-undo-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.heatmap-weekdays {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--color-muted-foreground);
+}
+
+.heat-cell--pad {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.heatmap-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.heatmap-nav .icon-action-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.camera-actions-row--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.hud-metrics-line {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--color-muted-foreground);
+  margin-top: 2px;
+}
+
+.vault-card-actions {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: flex;
+  gap: 8px;
+}
+
+.vault-card-action-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  background: rgba(9, 15, 28, 0.8);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--color-foreground);
+  display: grid;
+  place-items: center;
+}
+
+.vault-card-action-btn--danger {
+  color: #FCA5A5;
+}
+
+.vault-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #020617;
+  cursor: zoom-in;
+}
+
+.lightbox-sheet {
+  width: 100%;
+  max-width: 600px;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #020617;
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  padding: 12px;
+}
+
+.lightbox-img {
+  width: 100%;
+  max-height: 72dvh;
+  object-fit: contain;
+  border-radius: 14px;
+  background: #000000;
+}
+
+.btn-danger {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 14px;
+  background: var(--color-destructive);
+  color: var(--color-on-destructive);
+  font-size: 0.94rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.modal-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.custom-ex-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.chip-mini-btn {
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chip-mini-btn--danger {
+  color: #FCA5A5;
 }
 
 .error-text {

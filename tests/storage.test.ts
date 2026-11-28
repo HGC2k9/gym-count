@@ -8,6 +8,9 @@ import {
   getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
+  getMonthlyHeatmap,
+  getTodayTotalHoldSeconds,
+  getTodayTotalReps,
   getWorkoutStreak,
   hydrateFromPreferences,
   parseBackupJson,
@@ -102,5 +105,28 @@ describe('storage analytics & dynamic PR', () => {
     const parsed = parseBackupJson(json);
     expect(parsed.sets).toHaveLength(1);
     expect(parsed.sets[0].reps).toBe(18);
+  });
+
+  it('separates reps from isometric hold seconds and aligns calendar heatmap to Monday', () => {
+    const aug10 = new Date(2026, 7, 10, 10, 0, 0).getTime(); // August 2026 (Aug 1 = Saturday -> 5 leading pads)
+    const sets = [
+      createWorkoutSet('pushup', 25, 'manual', aug10),
+      createWorkoutSet('plank', 90, 'manual', aug10 + 2000)
+    ];
+
+    expect(getTodayTotalReps(sets, aug10)).toBe(25);
+    expect(getTodayTotalHoldSeconds(sets, aug10)).toBe(90);
+
+    const repSeries = getLast7DaysSeries(sets, aug10);
+    expect(repSeries[6].totalReps).toBe(25);
+
+    const holdSeries = getLast7DaysSeries(sets, aug10, undefined, { trackingType: 'hold' });
+    expect(holdSeries[6].totalReps).toBe(90);
+
+    const cells = getMonthlyHeatmap(sets, aug10, { year: 2026, month: 7 });
+    const pads = cells.filter((c) => c.isPad);
+    expect(pads).toHaveLength(5);
+    expect(cells[5].dayOfMonth).toBe(1);
+    expect(cells[5 + 9].totalReps).toBe(25); // Aug 10 ignores plank seconds
   });
 });
