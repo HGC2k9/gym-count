@@ -135,6 +135,7 @@ export class GymCountApp {
   private beforePhotoId = '';
   private afterPhotoId = '';
   private compareSplitPct = 50;
+  private vaultActiveIndex = 0;
   private vaultBusy = false;
 
   private toastMessage = '';
@@ -198,12 +199,14 @@ export class GymCountApp {
     }
 
     if (this.settings.otaAutoCheck && this.settings.otaBaseUrl) {
-      void checkAndApplyOtaUpdate(this.settings.otaBaseUrl).then((res) => {
-        if (res.status === 'updated') {
-          this.showToast(`Đã tải OTA v${res.remoteVersion}`);
+      void checkAndApplyOtaUpdate(this.settings.otaBaseUrl, undefined, { autoApply: false }).then(
+        (res) => {
+          if (res.message.startsWith('Có bản mới') && res.remoteVersion) {
+            this.showToast(`Có bản mới v${res.remoteVersion} — vào Cài đặt để cập nhật`);
+          }
+          if (this.activeTab === 'settings') this.render();
         }
-        if (this.activeTab === 'settings') this.render();
-      });
+      );
     }
   }
 
@@ -217,6 +220,12 @@ export class GymCountApp {
           this.render();
         }
       }
+    });
+
+    window.addEventListener('pagehide', () => {
+      this.cameraController?.dispose();
+      this.stopVaultCamera();
+      this.wakeLock.dispose();
     });
   }
 
@@ -383,9 +392,11 @@ export class GymCountApp {
       this.syncDefaultComparePhotos();
 
       if (this.settings.otaAutoCheck && this.settings.otaBaseUrl) {
-        const res = await checkAndApplyOtaUpdate(this.settings.otaBaseUrl);
-        if (res.status === 'updated') {
-          this.showToast(`Đã tải OTA v${res.remoteVersion}`);
+        const res = await checkAndApplyOtaUpdate(this.settings.otaBaseUrl, undefined, {
+          autoApply: false
+        });
+        if (res.message.startsWith('Có bản mới') && res.remoteVersion) {
+          this.showToast(`Có bản mới v${res.remoteVersion} — vào Cài đặt để cập nhật`);
         } else {
           this.showToast('Đã làm mới dữ liệu & PR');
         }
@@ -701,15 +712,38 @@ export class GymCountApp {
 
   private async startVaultCameraStream(): Promise<void> {
     this.stopVaultStreamOnly();
+    const acquireStream = async () => {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: this.vaultCameraFacing,
+            width: { ideal: 1080 },
+            height: { ideal: 1440 }
+          },
+          audio: false
+        });
+      } catch {
+        return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+    };
+
     try {
-      this.vaultStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: this.vaultCameraFacing,
-          width: { ideal: 1080 },
-          height: { ideal: 1440 }
-        },
-        audio: false
-      });
+      let stream: MediaStream;
+      try {
+        stream = await acquireStream();
+      } catch {
+        // Retry once briefly in case previous WebRTC/AVFoundation track is still releasing
+        await new Promise((r) => setTimeout(r, 220));
+        if (!this.vaultCameraOpen) return;
+        stream = await acquireStream();
+      }
+
+      if (!this.vaultCameraOpen) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+
+      this.vaultStream = stream;
       const vid = this.root.querySelector<HTMLVideoElement>('#vault-live-video');
       if (vid && this.vaultStream) {
         vid.srcObject = this.vaultStream;
@@ -725,6 +759,11 @@ export class GymCountApp {
   }
 
   private stopVaultStreamOnly(): void {
+    const vid = this.root.querySelector<HTMLVideoElement>('#vault-live-video');
+    if (vid) {
+      vid.pause();
+      vid.srcObject = null;
+    }
     if (this.vaultStream) {
       for (const track of this.vaultStream.getTracks()) track.stop();
       this.vaultStream = null;
@@ -748,6 +787,7 @@ export class GymCountApp {
         totalRepsThatDay: getTodayTotalReps(this.sets)
       });
       this.photos = [entry, ...this.photos];
+      this.vaultActiveIndex = 0;
       if (entry.inlineDataUrl) this.photoSrcCache.set(entry.id, entry.inlineDataUrl);
       this.syncDefaultComparePhotos();
       await savePhotos(this.photos);
@@ -781,6 +821,7 @@ export class GymCountApp {
         totalRepsThatDay: getTodayTotalReps(this.sets)
       });
       this.photos = [entry, ...this.photos];
+      this.vaultActiveIndex = 0;
       if (entry.inlineDataUrl) this.photoSrcCache.set(entry.id, entry.inlineDataUrl);
       this.syncDefaultComparePhotos();
       await savePhotos(this.photos);
@@ -908,7 +949,7 @@ export class GymCountApp {
         <section class="strip-stack" aria-label="Nhóm cơ và bài tập">
           <div class="exercise-strip" role="tablist" aria-label="6 nhóm cơ chính">
             ${MUSCLE_GROUPS.map(
-              (g) => `
+      (g) => `
               <button
                 type="button"
                 role="tab"
@@ -919,13 +960,13 @@ export class GymCountApp {
                 ${esc(g.shortName)}
               </button>
             `
-            ).join('')}
+    ).join('')}
           </div>
 
           <div class="exercise-strip" role="tablist" aria-label="Bài tập theo nhóm cơ">
             ${groupExercises
-              .map(
-                (ex) => `
+        .map(
+          (ex) => `
                 <button
                   type="button"
                   role="tab"
@@ -936,8 +977,8 @@ export class GymCountApp {
                   ${esc(ex.name)}
                 </button>
               `
-              )
-              .join('')}
+        )
+        .join('')}
             <button type="button" class="chip chip--add" id="btn-open-custom-modal">
               ${ICONS.plus}
               <span>Thêm bài</span>
@@ -1008,9 +1049,8 @@ export class GymCountApp {
             <div class="counter-sub tabular">Kỷ lục cá nhân (PR): <strong id="manual-pr-val">${prEx}${isHold ? 's' : ''}</strong>/hiệp</div>
           </div>
 
-          ${
-            isHold
-              ? `<div class="manual-grid">
+          ${isHold
+        ? `<div class="manual-grid">
                   <button type="button" class="btn-rep btn-rep--minus" data-delta="-5">-5s</button>
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="10">+10s</button>
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="30">+30s</button>
@@ -1018,13 +1058,13 @@ export class GymCountApp {
                     ${this.manualHoldRunning ? 'Dừng' : 'Chạy'}
                   </button>
                 </div>`
-              : `<div class="manual-grid">
+        : `<div class="manual-grid">
                   <button type="button" class="btn-rep btn-rep--minus" data-delta="-1" aria-label="Giảm 1 rep">-1</button>
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="1" aria-label="Cộng 1 rep">+1</button>
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="5" aria-label="Cộng 5 rep">+5</button>
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="10" aria-label="Cộng 10 rep">+10</button>
                 </div>`
-          }
+      }
 
           <button
             type="button"
@@ -1093,8 +1133,8 @@ export class GymCountApp {
 
           <div class="rest-presets">
             ${([60, 90, 120] as const)
-              .map(
-                (sec) => `
+        .map(
+          (sec) => `
               <button
                 type="button"
                 class="rest-pill tabular ${this.settings.restPresetSec === sec ? 'rest-pill--active' : ''}"
@@ -1103,8 +1143,8 @@ export class GymCountApp {
                 ${sec}s
               </button>
             `
-              )
-              .join('')}
+        )
+        .join('')}
           </div>
 
           <div id="rest-live-row" class="rest-live-row ${remaining <= 0 ? 'hidden' : ''}">
@@ -1126,18 +1166,17 @@ export class GymCountApp {
             <span class="muted-text">Vuốt phải: Lặp lại &bull; Vuốt trái: Xóa</span>
           </div>
 
-          ${
-            todaySets.length === 0
-              ? '<p class="muted-text" style="margin:4px 0">Chưa có hiệp tập nào hôm nay. Hãy hoàn thành hiệp đầu tiên!</p>'
-              : `<div class="sets-list">
+          ${todaySets.length === 0
+        ? '<p class="muted-text" style="margin:4px 0">Chưa có hiệp tập nào hôm nay. Hãy hoàn thành hiệp đầu tiên!</p>'
+        : `<div class="sets-list">
                   ${todaySets
-                    .map((s) => {
-                      const ex = resolveExercise(s.exerciseId, this.customExercises);
-                      const srcLabel =
-                        s.source === 'ai' ? 'RTMPose' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
-                      const isPr = currentPrIds.has(s.id);
-                      const u = ex.trackingType === 'hold' ? 's' : ' reps';
-                      return `
+          .map((s) => {
+            const ex = resolveExercise(s.exerciseId, this.customExercises);
+            const srcLabel =
+              s.source === 'ai' ? 'RTMPose' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
+            const isPr = currentPrIds.has(s.id);
+            const u = ex.trackingType === 'hold' ? 's' : ' reps';
+            return `
                         <div class="swipe-row" data-set-id="${esc(s.id)}">
                           <div class="swipe-bg" aria-hidden="true">
                             <div class="swipe-action-bg swipe-action-bg--repeat">${ICONS.repeat} Lặp lại</div>
@@ -1159,10 +1198,10 @@ export class GymCountApp {
                           </div>
                         </div>
                       `;
-                    })
-                    .join('')}
+          })
+          .join('')}
                 </div>`
-          }
+      }
         </section>
       </div>
     `;
@@ -1211,30 +1250,29 @@ export class GymCountApp {
             <span class="muted-text tabular">Tổng ${series.reduce((s, p) => s + p.totalReps, 0)}</span>
           </div>
 
-          ${
-            !hasAnyData
-              ? '<p class="muted-text">Chưa có dữ liệu tập luyện trong 7 ngày qua.</p>'
-              : `<div class="chart-wrap">
+          ${!hasAnyData
+        ? '<p class="muted-text">Chưa có dữ liệu tập luyện trong 7 ngày qua.</p>'
+        : `<div class="chart-wrap">
                   <svg viewBox="0 0 ${svgW} ${svgH}" width="100%" role="img" aria-label="Biểu đồ cột tổng số reps 7 ngày qua">
                     ${series
-                      .map((pt, idx) => {
-                        const x = startX + idx * (barW + gap);
-                        const barH = pt.totalReps > 0 ? Math.max(8, Math.round((pt.totalReps / maxVal) * maxBarH)) : 4;
-                        const y = baseLineY - barH;
-                        const isToday = idx === series.length - 1;
-                        const fill = pt.totalReps === 0 ? '#334155' : isToday ? '#22C55E' : '#F97316';
-                        return `
+          .map((pt, idx) => {
+            const x = startX + idx * (barW + gap);
+            const barH = pt.totalReps > 0 ? Math.max(8, Math.round((pt.totalReps / maxVal) * maxBarH)) : 4;
+            const y = baseLineY - barH;
+            const isToday = idx === series.length - 1;
+            const fill = pt.totalReps === 0 ? '#334155' : isToday ? '#22C55E' : '#F97316';
+            return `
                           <g>
                             <text x="${x + barW / 2}" y="${y - 6}" text-anchor="middle" fill="#F8FAFC" font-size="11" font-weight="700">${pt.totalReps || ''}</text>
                             <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="6" fill="${fill}" />
                             <text x="${x + barW / 2}" y="146" text-anchor="middle" fill="${isToday ? '#4ADE80' : '#CBD5E1'}" font-size="10.5" font-weight="${isToday ? '800' : '600'}">${esc(pt.label)}</text>
                           </g>
                         `;
-                      })
-                      .join('')}
+          })
+          .join('')}
                   </svg>
                 </div>`
-          }
+      }
         </section>
 
         <section class="card" aria-label="Lịch nhiệt cường độ tháng này">
@@ -1244,8 +1282,8 @@ export class GymCountApp {
           </div>
           <div class="heatmap-grid">
             ${heatmap
-              .map(
-                (cell) => `
+        .map(
+          (cell) => `
               <div
                 class="heat-cell heat-lvl-${cell.level}"
                 title="${esc(cell.dateKey)}: ${cell.totalReps}"
@@ -1255,8 +1293,8 @@ export class GymCountApp {
                 <span class="tabular">${cell.dayOfMonth}</span>
               </div>
             `
-              )
-              .join('')}
+        )
+        .join('')}
           </div>
         </section>
 
@@ -1266,12 +1304,12 @@ export class GymCountApp {
           </div>
           <div class="pr-list">
             ${allExercises
-              .map((ex) => {
-                const pr = getExercisePR(this.sets, ex.id);
-                const todayEx = getTodayTotalReps(this.sets, Date.now(), ex.id);
-                const aim = getExerciseAim(ex.id, this.aims, this.customExercises);
-                const u = ex.trackingType === 'hold' ? 's' : '';
-                return `
+        .map((ex) => {
+          const pr = getExercisePR(this.sets, ex.id);
+          const todayEx = getTodayTotalReps(this.sets, Date.now(), ex.id);
+          const aim = getExerciseAim(ex.id, this.aims, this.customExercises);
+          const u = ex.trackingType === 'hold' ? 's' : '';
+          return `
                   <div class="pr-row">
                     <div>
                       <div style="font-weight:700">${esc(ex.name)}</div>
@@ -1280,8 +1318,8 @@ export class GymCountApp {
                     <span class="set-reps-badge tabular">PR ${pr}${u}</span>
                   </div>
                 `;
-              })
-              .join('')}
+        })
+        .join('')}
           </div>
         </section>
 
@@ -1339,9 +1377,8 @@ export class GymCountApp {
           </div>
         </section>
 
-        ${
-          this.photos.length >= 2 && beforePhoto && afterPhoto
-            ? `<section class="card" aria-label="So sánh Trước và Sau">
+        ${this.photos.length >= 2 && beforePhoto && afterPhoto
+        ? `<section class="card" aria-label="So sánh Trước và Sau">
                 <div class="section-header">
                   <h2 class="section-title">${ICONS.sliders} So sánh Trước &ndash; Sau</h2>
                   <span class="muted-text tabular">${this.compareSplitPct}%</span>
@@ -1352,22 +1389,22 @@ export class GymCountApp {
                     <span class="setting-desc">Ngày Trước</span>
                     <select class="input-field" id="select-before-photo">
                       ${this.photos
-                        .map(
-                          (p) =>
-                            `<option value="${esc(p.id)}" ${p.id === beforePhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
-                        )
-                        .join('')}
+          .map(
+            (p) =>
+              `<option value="${esc(p.id)}" ${p.id === beforePhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
+          )
+          .join('')}
                     </select>
                   </label>
                   <label style="display:flex;flex-direction:column;gap:4px;min-width:0">
                     <span class="setting-desc">Ngày Sau</span>
                     <select class="input-field" id="select-after-photo">
                       ${this.photos
-                        .map(
-                          (p) =>
-                            `<option value="${esc(p.id)}" ${p.id === afterPhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
-                        )
-                        .join('')}
+          .map(
+            (p) =>
+              `<option value="${esc(p.id)}" ${p.id === afterPhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
+          )
+          .join('')}
                     </select>
                   </label>
                 </div>
@@ -1387,37 +1424,64 @@ export class GymCountApp {
                   <input type="range" min="0" max="100" value="${this.compareSplitPct}" id="ba-range-slider" aria-label="Thanh trượt so sánh Trước Sau" />
                 </label>
               </section>`
-            : ''
-        }
+        : ''
+      }
 
-        <section class="card" aria-label="Dòng thời gian ảnh tiến độ">
-          <h2 class="section-title">Dòng thời gian check-in</h2>
-          ${
-            this.photos.length === 0
-              ? '<p class="muted-text" style="margin:0">Chưa có ảnh check-in nào. Chụp trực tiếp ngay trong app để lưu riêng tư!</p>'
-              : `<div class="photo-grid">
-                  ${this.photos
-                    .map((p) => {
-                      const cached = this.photoSrcCache.get(p.id) ?? '';
-                      return `
-                        <article class="photo-card">
-                          <img class="photo-thumb" data-photo-id="${esc(p.id)}" src="${esc(cached)}" alt="Ảnh tiến độ ${esc(p.dateKey)}" />
-                          <div class="photo-meta">
-                            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
-                              <strong class="tabular" style="font-size:0.84rem">${esc(p.dateKey)}</strong>
-                              <button type="button" class="icon-action-btn icon-action-btn--danger" data-delete-photo="${esc(p.id)}" aria-label="Xóa ảnh ${esc(p.dateKey)}" style="min-width:36px;min-height:36px">
-                                ${ICONS.trash}
-                              </button>
+        <section class="card" aria-label="Kho ảnh tiến độ vuốt chuyển thẻ">
+          <div class="section-header">
+            <h2 class="section-title">Thẻ ảnh tiến độ (Vuốt chuyển)</h2>
+            <span class="muted-text">${this.photos.length > 1 ? 'Vuốt trái/phải để xem' : ''}</span>
+          </div>
+          ${(() => {
+        if (this.photos.length === 0) {
+          return '<p class="muted-text" style="margin:0">Chưa có ảnh check-in nào. Chụp trực tiếp ngay trong app để lưu riêng tư!</p>';
+        }
+        const total = this.photos.length;
+        const activeIdx = Math.max(0, Math.min(this.vaultActiveIndex, total - 1));
+        this.vaultActiveIndex = activeIdx;
+        const stackSlices = [0, 1, 2]
+          .map((offset) => ({ offset, idx: activeIdx + offset, photo: this.photos[activeIdx + offset] }))
+          .filter((item): item is { offset: number; idx: number; photo: ProgressPhotoEntry } => Boolean(item.photo));
+
+        return `
+              <div class="vault-deck-wrap">
+                <div class="vault-deck" id="vault-card-deck">
+                  ${stackSlices
+            .reverse()
+            .map(({ offset, photo }) => {
+              const cached = this.photoSrcCache.get(photo.id) ?? '';
+              return `
+                        <article class="vault-card vault-card--pos-${offset}" data-vault-pos="${offset}" data-vault-id="${esc(photo.id)}">
+                          <img class="vault-card-img" data-photo-id="${esc(photo.id)}" src="${esc(cached)}" alt="Ảnh tiến độ ${esc(photo.dateKey)}" />
+                          <button type="button" class="vault-card-delete" data-delete-photo="${esc(photo.id)}" aria-label="Xóa ảnh ${esc(photo.dateKey)}">
+                            ${ICONS.trash}
+                          </button>
+                          <div class="vault-card-overlay">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                              <strong class="tabular" style="font-size:0.9rem">${esc(photo.dateKey)}</strong>
+                              <span class="set-reps-badge tabular">${photo.totalRepsThatDay} reps</span>
                             </div>
-                            <div class="muted-text tabular">${p.totalRepsThatDay} reps</div>
-                            ${p.note ? `<div class="muted-text" style="font-size:0.78rem">${esc(p.note)}</div>` : ''}
+                            ${photo.note ? `<div class="muted-text" style="font-size:0.8rem">${esc(photo.note)}</div>` : ''}
                           </div>
                         </article>
                       `;
-                    })
-                    .join('')}
-                </div>`
-          }
+            })
+            .join('')}
+                </div>
+                <div class="vault-deck-nav">
+                  <button type="button" class="btn-secondary" id="btn-vault-prev" data-vault-nav="prev" ${activeIdx <= 0 ? 'disabled' : ''} aria-label="Ảnh trước">
+                    ${ICONS.chevronLeft}
+                    <span>Trước</span>
+                  </button>
+                  <span class="vault-deck-counter tabular" id="vault-deck-counter">${activeIdx + 1} / ${total}</span>
+                  <button type="button" class="btn-secondary" id="btn-vault-next" data-vault-nav="next" ${activeIdx >= total - 1 ? 'disabled' : ''} aria-label="Ảnh tiếp theo">
+                    <span>Tiếp</span>
+                    ${ICONS.chevronRight}
+                  </button>
+                </div>
+              </div>
+            `;
+      })()}
         </section>
       </div>
     `;
@@ -1485,7 +1549,7 @@ export class GymCountApp {
             </button>
           </div>
 
-          <label style="display:flex;flex-direction:column;gap:6px">
+          <label class="setting-field">
             <span class="setting-desc">Giờ nhắc tập</span>
             <input type="time" class="input-field" id="input-reminder-time" value="${timeVal}" />
           </label>
@@ -1507,7 +1571,7 @@ export class GymCountApp {
             </button>
           </div>
 
-          <label style="display:flex;flex-direction:column;gap:6px">
+          <label class="setting-field">
             <span class="setting-desc">URL GitHub Pages OTA</span>
             <input type="url" class="input-field" id="input-ota-url" value="${esc(this.settings.otaBaseUrl)}" placeholder="https://username.github.io/repo/" />
           </label>
@@ -1567,21 +1631,21 @@ export class GymCountApp {
               <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Đóng hộp thoại">${ICONS.close}</button>
             </div>
 
-            <label style="display:flex;flex-direction:column;gap:6px">
+            <label class="setting-field">
               <span class="setting-title">Tên bài tập *</span>
               <input type="text" class="input-field" id="custom-name-input" placeholder="Ví dụ: Bulgarian Split Squat..." maxlength="40" />
             </label>
 
-            <label style="display:flex;flex-direction:column;gap:6px">
+            <label class="setting-field">
               <span class="setting-title">Nhóm cơ</span>
               <select class="input-field" id="custom-group-select">
                 ${MUSCLE_GROUPS.map(
-                  (g) => `<option value="${g.id}" ${g.id === this.activeGroup ? 'selected' : ''}>${esc(g.name)}</option>`
-                ).join('')}
+        (g) => `<option value="${g.id}" ${g.id === this.activeGroup ? 'selected' : ''}>${esc(g.name)}</option>`
+      ).join('')}
               </select>
             </label>
 
-            <label style="display:flex;flex-direction:column;gap:6px">
+            <label class="setting-field">
               <span class="setting-title">Kiểu đếm</span>
               <select class="input-field" id="custom-tracking-select">
                 <option value="reps">Đếm số lần (Reps)</option>
@@ -1589,17 +1653,17 @@ export class GymCountApp {
               </select>
             </label>
 
-            <label style="display:flex;flex-direction:column;gap:6px">
+            <label class="setting-field">
               <span class="setting-title">RTMPose AI nhận diện</span>
               <select class="input-field" id="custom-preset-select">
-                <option value="manual">Chỉ đếm thủ công</option>
-                <option value="pullup">Nhóm Kéo xà (Lưng)</option>
-                <option value="pushup">Nhóm Chống đẩy (Ngực)</option>
-                <option value="dip">Nhóm Xà kép (Tay sau)</option>
-                <option value="curl">Nhóm Gập tạ (Tay trước)</option>
-                <option value="lateral_raise">Nhóm Nâng vai (Vai)</option>
-                <option value="squat">Nhóm Squat (Chân)</option>
-                <option value="plank">Giữ tĩnh Plank (giây)</option>
+                <option value="manual">Manual only</option>
+                <option value="pullup">Pull-up / Chin-up (Back)</option>
+                <option value="pushup">Push-up (Chest)</option>
+                <option value="dip">Dip (Triceps)</option>
+                <option value="curl">Bicep / Hammer Curl (Biceps)</option>
+                <option value="lateral_raise">Lateral Raise (Shoulders)</option>
+                <option value="squat">Squat (Legs)</option>
+                <option value="plank">Plank (Hold seconds)</option>
               </select>
             </label>
 
@@ -1627,11 +1691,11 @@ export class GymCountApp {
 
             <div class="rest-presets">
               ${[20, 40, 60, 100, 150]
-                .map(
-                  (v) =>
-                    `<button type="button" class="rest-pill tabular" data-aim-preset="${v}">${v}${ex.trackingType === 'hold' ? 's' : ''}</button>`
-                )
-                .join('')}
+          .map(
+            (v) =>
+              `<button type="button" class="rest-pill tabular" data-aim-preset="${v}">${v}${ex.trackingType === 'hold' ? 's' : ''}</button>`
+          )
+          .join('')}
             </div>
 
             <label style="display:flex;flex-direction:column;gap:6px">
@@ -1687,7 +1751,7 @@ export class GymCountApp {
         if (this.ptrRefreshing || this.customModalOpen || this.aimModalOpen || this.vaultCameraOpen) return;
         if (window.scrollY > 2) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.exercise-strip, .ba-viewport, .swipe-front')) return;
+        if (target?.closest('.exercise-strip, .ba-viewport, .swipe-front, .vault-deck')) return;
         if (e.touches.length !== 1) return;
         startY = e.touches[0].clientY;
         startX = e.touches[0].clientX;
@@ -1837,6 +1901,82 @@ export class GymCountApp {
     viewport.addEventListener('pointercancel', () => {
       dragging = false;
     });
+  }
+
+  private navigateVaultDeck(delta: number): void {
+    const next = Math.max(0, Math.min(this.photos.length - 1, this.vaultActiveIndex + delta));
+    if (next === this.vaultActiveIndex) return;
+    this.vaultActiveIndex = next;
+    void playTapHaptic(this.settings.hapticsEnabled);
+    this.render();
+  }
+
+  private bindVaultDeckSwipe(): void {
+    const deck = this.root.querySelector<HTMLElement>('#vault-card-deck');
+    const activeCard = deck?.querySelector<HTMLElement>('.vault-card--pos-0');
+    if (!deck || !activeCard || this.photos.length <= 1) return;
+
+    let startX = 0;
+    let startY = 0;
+    let dx = 0;
+    let dragging = false;
+    let lockedVertical = false;
+    let swipeDone = false;
+
+    activeCard.addEventListener('pointerdown', (e) => {
+      if (swipeDone) return;
+      if ((e.target as HTMLElement).closest('button')) return;
+      if (e.clientX < 18) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      dx = 0;
+      dragging = true;
+      lockedVertical = false;
+      activeCard.classList.add('vault-card--dragging');
+      activeCard.setPointerCapture(e.pointerId);
+    });
+
+    activeCard.addEventListener('pointermove', (e) => {
+      if (!dragging || lockedVertical || swipeDone) return;
+      const moveX = e.clientX - startX;
+      const moveY = e.clientY - startY;
+      if (Math.abs(moveY) > 12 && Math.abs(moveY) > Math.abs(moveX)) {
+        lockedVertical = true;
+        activeCard.style.transform = '';
+        return;
+      }
+      if (Math.abs(moveX) > 6) {
+        const atStart = this.vaultActiveIndex === 0 && moveX > 0;
+        const atEnd = this.vaultActiveIndex >= this.photos.length - 1 && moveX < 0;
+        dx = atStart || atEnd ? moveX * 0.28 : Math.max(-220, Math.min(220, moveX));
+        activeCard.style.transform = `translate3d(${dx}px, 0, 0) rotate(${(dx * 0.035).toFixed(2)}deg)`;
+      }
+    });
+
+    const finishDrag = () => {
+      if (!dragging || swipeDone) return;
+      dragging = false;
+      activeCard.classList.remove('vault-card--dragging');
+      if (dx <= -52 && this.vaultActiveIndex < this.photos.length - 1) {
+        swipeDone = true;
+        activeCard.style.transform = 'translate3d(-115%, 0, 0) rotate(-8deg)';
+        activeCard.style.opacity = '0';
+        setTimeout(() => this.navigateVaultDeck(1), 160);
+        return;
+      }
+      if (dx >= 52 && this.vaultActiveIndex > 0) {
+        swipeDone = true;
+        activeCard.style.transform = 'translate3d(115%, 0, 0) rotate(8deg)';
+        activeCard.style.opacity = '0';
+        setTimeout(() => this.navigateVaultDeck(-1), 160);
+        return;
+      }
+      activeCard.style.transform = '';
+      activeCard.style.opacity = '';
+    };
+
+    activeCard.addEventListener('pointerup', finishDrag);
+    activeCard.addEventListener('pointercancel', finishDrag);
   }
 
   private bindEvents(): void {
@@ -2048,6 +2188,11 @@ export class GymCountApp {
         if (btn.dataset.deletePhoto) void this.handleDeletePhoto(btn.dataset.deletePhoto);
       });
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-vault-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.navigateVaultDeck(btn.dataset.vaultNav === 'next' ? 1 : -1);
+      });
+    });
     this.root.querySelector<HTMLSelectElement>('#select-before-photo')?.addEventListener('change', (e) => {
       this.beforePhotoId = (e.target as HTMLSelectElement).value;
       this.render();
@@ -2108,6 +2253,7 @@ export class GymCountApp {
     this.bindPullToRefresh();
     this.bindSwipeRows();
     this.bindBeforeAfterSlider();
+    this.bindVaultDeckSwipe();
   }
 
   public render(): void {

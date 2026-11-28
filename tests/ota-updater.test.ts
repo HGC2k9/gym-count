@@ -160,4 +160,26 @@ describe('OTA updater & 3s auto-rollback', () => {
     expect(getState().activeVersion).toBe('1.2.0');
     expect(getState().pendingConfirmed).toBe(true);
   });
+
+  it('performs lightweight version.json check without downloading or reloading when autoApply is false', async () => {
+    const manifest = {
+      version: '1.3.0',
+      buildTime: '2026-11-28T10:00:00Z',
+      otaBaseUrl: 'https://hgc2k9.github.io/gym-count/',
+      files: [{ path: 'index.html', sha256: '', size: 20 }]
+    };
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(manifest), { status: 200 }));
+    const { deps, writtenFiles, calls } = makeMemoryOtaDeps({
+      fetchFn: fetchMock as unknown as typeof fetch
+    });
+
+    const res = await checkAndApplyOtaUpdate('https://hgc2k9.github.io/gym-count/', deps, {
+      autoApply: false
+    });
+    expect(res.remoteVersion).toBe('1.3.0');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(writtenFiles.size).toBe(0);
+    expect(calls.setBasePath).toEqual([]);
+  });
 });

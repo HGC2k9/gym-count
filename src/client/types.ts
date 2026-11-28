@@ -10,7 +10,6 @@ export type BuiltinPosePreset =
   | 'pullup'
   | 'dip'
   | 'pushup'
-  | 'pike_pushup'
   | 'curl'
   | 'wrist_curl'
   | 'overhead_tricep'
@@ -20,7 +19,6 @@ export type BuiltinPosePreset =
   | 'row'
   | 'fly'
   | 'squat'
-  | 'lunge'
   | 'situp'
   | 'plank'
   | 'dead_hang';

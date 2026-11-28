@@ -49,11 +49,11 @@ function isTextAsset(relPath: string): boolean {
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
-  let binary = '';
+  const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 async function sha256Hex(buffer: ArrayBuffer): Promise<string | null> {
@@ -267,14 +267,23 @@ export async function confirmOtaBoot(deps: OtaDeps = createDefaultOtaDeps()): Pr
   }
 }
 
+export interface OtaCheckOptions {
+  /** When false, only checks version.json lightly without downloading files or reloading WebView. */
+  autoApply?: boolean;
+}
+
+const MAX_WEBVIEW_OTA_FILE_BYTES = 20 * 1024 * 1024;
+
 /**
  * Check version.json from GitHub Pages in the background (4s timeout, silent on offline).
- * Downloads updated assets to @capacitor/filesystem and switches Capacitor server base path.
+ * Only downloads/applies when autoApply is enabled (explicit user action).
  */
 export async function checkAndApplyOtaUpdate(
   otaBaseUrl: string,
-  deps: OtaDeps = createDefaultOtaDeps()
+  deps: OtaDeps = createDefaultOtaDeps(),
+  options: OtaCheckOptions = {}
 ): Promise<OtaCheckResult> {
+  const autoApply = options.autoApply ?? true;
   const base = normalizeBaseUrl(otaBaseUrl);
   const state = deps.readState();
   const currentVersion = state.activeVersion || deps.currentVersion;
@@ -338,6 +347,20 @@ export async function checkAndApplyOtaUpdate(
     };
   }
 
+  if (!autoApply) {
+    deps.writeState({
+      ...state,
+      lastCheckedAt: checkedAt,
+      lastStatus: `Có bản mới v${manifest.version} — vào Cài đặt để cập nhật`
+    });
+    return {
+      status: 'up-to-date',
+      currentVersion,
+      remoteVersion: manifest.version,
+      message: `Có bản mới v${manifest.version}`
+    };
+  }
+
   if (!deps.isNativePlatform()) {
     deps.writeState({
       ...state,
@@ -360,10 +383,13 @@ export async function checkAndApplyOtaUpdate(
     }
 
     for (const file of files) {
+      if (typeof file.size === 'number' && file.size > MAX_WEBVIEW_OTA_FILE_BYTES) {
+        throw new Error(`Tệp ${file.path} vượt quá giới hạn bộ nhớ WebView — vui lòng cập nhật bản .ipa mới`);
+      }
+
       const isText = isTextAsset(file.path);
       let payload: string | ArrayBuffer | null = null;
 
-      // Reuse unchanged local bundled assets (e.g. 20MB+ MediaPipe WASM/task) when SHA-256 matches
       if (file.sha256) {
         try {
           const localRes = await deps.fetchFn(`./${file.path}`);
@@ -397,6 +423,7 @@ export async function checkAndApplyOtaUpdate(
       }
 
       await deps.writeBundleFile(file.path, payload, isText);
+      payload = null;
     }
 
     const bundlePath = await deps.getBundleDirPath('ota-current');

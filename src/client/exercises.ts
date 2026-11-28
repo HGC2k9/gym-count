@@ -1,20 +1,20 @@
 import type { ExerciseDefinition, MuscleGroupId, MuscleGroupMeta } from './types';
 
 export const MUSCLE_GROUPS: readonly MuscleGroupMeta[] = [
-  { id: 'back', name: 'Lưng', shortName: 'Lưng' },
-  { id: 'chest', name: 'Ngực', shortName: 'Ngực' },
-  { id: 'biceps', name: 'Tay trước & Cẳng tay', shortName: 'Tay trước' },
-  { id: 'triceps', name: 'Tay sau', shortName: 'Tay sau' },
-  { id: 'shoulders', name: 'Vai', shortName: 'Vai' },
-  { id: 'legs_core', name: 'Chân & Bụng', shortName: 'Chân/Bụng' }
+  { id: 'back', name: 'Back', shortName: 'Back' },
+  { id: 'chest', name: 'Chest', shortName: 'Chest' },
+  { id: 'biceps', name: 'Biceps & Forearms', shortName: 'Biceps' },
+  { id: 'triceps', name: 'Triceps', shortName: 'Triceps' },
+  { id: 'shoulders', name: 'Shoulders', shortName: 'Shoulders' },
+  { id: 'legs_core', name: 'Legs & Core', shortName: 'Legs/Core' }
 ];
 
 export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
-  // 1. Tay trước & Cẳng tay
+  // 1. Biceps & Forearms
   {
     id: 'dumbbell_curl',
-    name: 'Gập tạ đơn',
-    subtitle: 'Dumbbell Curl',
+    name: 'Bicep Curl',
+    subtitle: 'Dumbbell Bicep Curl',
     muscleGroup: 'biceps',
     posePreset: 'curl',
     trackingType: 'reps',
@@ -23,8 +23,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'hammer_curl',
-    name: 'Gập tạ búa',
-    subtitle: 'Hammer Curl',
+    name: 'Hammer Curl',
+    subtitle: 'Neutral-Grip Curl',
     muscleGroup: 'biceps',
     posePreset: 'curl',
     trackingType: 'reps',
@@ -33,8 +33,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'wrist_curl',
-    name: 'Cuốn cổ tay',
-    subtitle: 'Wrist Curl',
+    name: 'Wrist Curl',
+    subtitle: 'Forearm Flexion',
     muscleGroup: 'biceps',
     posePreset: 'wrist_curl',
     trackingType: 'reps',
@@ -43,8 +43,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'dead_hang',
-    name: 'Treo xà tĩnh',
-    subtitle: 'Dead Hang (giây)',
+    name: 'Dead Hang',
+    subtitle: 'Isometric Bar Hang (s)',
     muscleGroup: 'biceps',
     posePreset: 'dead_hang',
     trackingType: 'hold',
@@ -52,11 +52,11 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
 
-  // 2. Tay sau
+  // 2. Triceps
   {
     id: 'dip',
-    name: 'Xà kép',
-    subtitle: 'Dip',
+    name: 'Dip',
+    subtitle: 'Parallel Bar Dip',
     muscleGroup: 'triceps',
     posePreset: 'dip',
     trackingType: 'reps',
@@ -64,19 +64,9 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
   {
-    id: 'diamond_pushup',
-    name: 'Chống đẩy kim cương',
-    subtitle: 'Diamond Push-up',
-    muscleGroup: 'triceps',
-    posePreset: 'pushup',
-    trackingType: 'reps',
-    defaultAim: 45,
-    isCustom: false
-  },
-  {
     id: 'overhead_tricep',
-    name: 'Đẩy tạ sau đầu',
-    subtitle: 'Overhead Tricep Extension',
+    name: 'Overhead Tricep Extension',
+    subtitle: 'Tricep Extension',
     muscleGroup: 'triceps',
     posePreset: 'overhead_tricep',
     trackingType: 'reps',
@@ -84,11 +74,11 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
 
-  // 3. Vai
+  // 3. Shoulders
   {
     id: 'lateral_raise',
-    name: 'Nâng tạ ngang',
-    subtitle: 'Lateral Raise',
+    name: 'Lateral Raise',
+    subtitle: 'Side Delt Raise',
     muscleGroup: 'shoulders',
     posePreset: 'lateral_raise',
     trackingType: 'reps',
@@ -97,8 +87,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'front_raise',
-    name: 'Nâng tạ trước',
-    subtitle: 'Front Raise',
+    name: 'Front Raise',
+    subtitle: 'Anterior Delt Raise',
     muscleGroup: 'shoulders',
     posePreset: 'front_raise',
     trackingType: 'reps',
@@ -107,30 +97,20 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'shoulder_press',
-    name: 'Đẩy tạ qua đầu',
-    subtitle: 'Shoulder Press',
+    name: 'Shoulder Press',
+    subtitle: 'Overhead Press',
     muscleGroup: 'shoulders',
     posePreset: 'shoulder_press',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
   },
-  {
-    id: 'pike_pushup',
-    name: 'Chống đẩy dốc đầu',
-    subtitle: 'Pike Push-up',
-    muscleGroup: 'shoulders',
-    posePreset: 'pike_pushup',
-    trackingType: 'reps',
-    defaultAim: 30,
-    isCustom: false
-  },
 
-  // 4. Lưng
+  // 4. Back
   {
     id: 'pullup',
-    name: 'Kéo xà đơn',
-    subtitle: 'Pull-up',
+    name: 'Pull-up',
+    subtitle: 'Overhand Vertical Pull',
     muscleGroup: 'back',
     posePreset: 'pullup',
     trackingType: 'reps',
@@ -139,8 +119,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'chinup',
-    name: 'Kéo xà ngược tay',
-    subtitle: 'Chin-up',
+    name: 'Chin-up',
+    subtitle: 'Underhand Vertical Pull',
     muscleGroup: 'back',
     posePreset: 'pullup',
     trackingType: 'reps',
@@ -149,8 +129,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'dumbbell_row',
-    name: 'Kéo tạ đơn một tay',
-    subtitle: 'Dumbbell Row',
+    name: 'Dumbbell Row',
+    subtitle: 'Single-Arm Bent Row',
     muscleGroup: 'back',
     posePreset: 'row',
     trackingType: 'reps',
@@ -158,21 +138,11 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
 
-  // 5. Ngực
+  // 5. Chest
   {
     id: 'pushup',
-    name: 'Chống đẩy chuẩn',
-    subtitle: 'Push-up',
-    muscleGroup: 'chest',
-    posePreset: 'pushup',
-    trackingType: 'reps',
-    defaultAim: 60,
-    isCustom: false
-  },
-  {
-    id: 'wide_pushup',
-    name: 'Chống đẩy rộng tay',
-    subtitle: 'Wide Push-up',
+    name: 'Push-up',
+    subtitle: 'Standard Horizontal Push',
     muscleGroup: 'chest',
     posePreset: 'pushup',
     trackingType: 'reps',
@@ -181,8 +151,8 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   },
   {
     id: 'dumbbell_fly',
-    name: 'Ép tạ nằm',
-    subtitle: 'Dumbbell Fly',
+    name: 'Dumbbell Fly',
+    subtitle: 'Chest Isolation Fly',
     muscleGroup: 'chest',
     posePreset: 'fly',
     trackingType: 'reps',
@@ -190,7 +160,7 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
 
-  // 6. Chân & Bụng
+  // 6. Legs & Core
   {
     id: 'squat',
     name: 'Squat',
@@ -202,19 +172,9 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     isCustom: false
   },
   {
-    id: 'lunge',
-    name: 'Chùng chân',
-    subtitle: 'Lunge',
-    muscleGroup: 'legs_core',
-    posePreset: 'lunge',
-    trackingType: 'reps',
-    defaultAim: 40,
-    isCustom: false
-  },
-  {
     id: 'situp',
-    name: 'Gập bụng',
-    subtitle: 'Sit-up / Crunch',
+    name: 'Sit-up',
+    subtitle: 'Core Crunch / Sit-up',
     muscleGroup: 'legs_core',
     posePreset: 'situp',
     trackingType: 'reps',
@@ -224,7 +184,7 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
   {
     id: 'plank',
     name: 'Plank',
-    subtitle: 'Isometric Plank (giây)',
+    subtitle: 'Isometric Core Hold (s)',
     muscleGroup: 'legs_core',
     posePreset: 'plank',
     trackingType: 'hold',
@@ -240,7 +200,8 @@ export function resolveExercise(
   return (
     BUILTIN_EXERCISES.find((e) => e.id === id) ??
     customExercises.find((e) => e.id === id) ??
-    BUILTIN_EXERCISES[11]
+    BUILTIN_EXERCISES.find((e) => e.id === 'pullup') ??
+    BUILTIN_EXERCISES[0]
   );
 }
 

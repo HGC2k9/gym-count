@@ -39,7 +39,6 @@ export type FormValidationMode =
   | 'vertical_pull'
   | 'vertical_dip'
   | 'horizontal_push'
-  | 'pike_pushup'
   | 'curl_strict'
   | 'wrist_curl'
   | 'overhead_tricep'
@@ -87,7 +86,7 @@ export interface RepTickResult {
 export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig> = {
   pullup: {
     id: 'pullup',
-    label: 'Kéo xà / Chin-up',
+    label: 'Pull-up / Chin-up',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -100,7 +99,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   dip: {
     id: 'dip',
-    label: 'Xà kép (Dip)',
+    label: 'Dip',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -113,7 +112,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   pushup: {
     id: 'pushup',
-    label: 'Chống đẩy (Push-up)',
+    label: 'Push-up',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -124,22 +123,9 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
     validationMode: 'horizontal_push',
     hint: 'Nằm ngang thẳng vai–hông–cổ chân (160°–180°), hạ ngực sâu'
   },
-  pike_pushup: {
-    id: 'pike_pushup',
-    label: 'Chống đẩy dốc đầu (Pike)',
-    trackingType: 'reps',
-    leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
-    rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
-    direction: 'decreasing',
-    startAngle: 150,
-    peakAngle: 95,
-    minVisibility: 0.12,
-    validationMode: 'pike_pushup',
-    hint: 'Đẩy hông cao tạo chữ V ngược, gập khuỷu hạ đầu xuống'
-  },
   curl: {
     id: 'curl',
-    label: 'Gập tạ đơn / Tạ búa',
+    label: 'Bicep / Hammer Curl',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -152,7 +138,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   wrist_curl: {
     id: 'wrist_curl',
-    label: 'Cuốn cổ tay (Wrist Curl)',
+    label: 'Wrist Curl',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -165,7 +151,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   overhead_tricep: {
     id: 'overhead_tricep',
-    label: 'Đẩy tạ sau đầu',
+    label: 'Overhead Tricep Extension',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -178,7 +164,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   lateral_raise: {
     id: 'lateral_raise',
-    label: 'Nâng tạ ngang (Lateral)',
+    label: 'Lateral Raise',
     trackingType: 'reps',
     leftTriplet: [COCO.L_HIP, COCO.L_SHOULDER, COCO.L_ELBOW],
     rightTriplet: [COCO.R_HIP, COCO.R_SHOULDER, COCO.R_ELBOW],
@@ -191,7 +177,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   front_raise: {
     id: 'front_raise',
-    label: 'Nâng tạ trước (Front)',
+    label: 'Front Raise',
     trackingType: 'reps',
     leftTriplet: [COCO.L_HIP, COCO.L_SHOULDER, COCO.L_ELBOW],
     rightTriplet: [COCO.R_HIP, COCO.R_SHOULDER, COCO.R_ELBOW],
@@ -204,7 +190,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   shoulder_press: {
     id: 'shoulder_press',
-    label: 'Đẩy tạ qua đầu',
+    label: 'Shoulder Press',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -217,7 +203,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   row: {
     id: 'row',
-    label: 'Kéo tạ đơn một tay',
+    label: 'Dumbbell Row',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -230,7 +216,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   fly: {
     id: 'fly',
-    label: 'Ép tạ nằm (Dumbbell Fly)',
+    label: 'Dumbbell Fly',
     trackingType: 'reps',
     leftTriplet: [COCO.L_HIP, COCO.L_SHOULDER, COCO.L_WRIST],
     rightTriplet: [COCO.R_HIP, COCO.R_SHOULDER, COCO.R_WRIST],
@@ -254,22 +240,9 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
     validationMode: 'lower_depth',
     hint: 'Đứng thẳng toàn thân, hạ hông xuống ngang/thấp hơn gối rồi đứng lên'
   },
-  lunge: {
-    id: 'lunge',
-    label: 'Chùng chân (Lunge)',
-    trackingType: 'reps',
-    leftTriplet: [COCO.L_HIP, COCO.L_KNEE, COCO.L_ANKLE],
-    rightTriplet: [COCO.R_HIP, COCO.R_KNEE, COCO.R_ANKLE],
-    direction: 'decreasing',
-    startAngle: 155,
-    peakAngle: 105,
-    minVisibility: 0.12,
-    validationMode: 'lower_depth',
-    hint: 'Bước chân chùng gối, hạ hông thẳng xuống rồi đẩy về tư thế đứng'
-  },
   situp: {
     id: 'situp',
-    label: 'Gập bụng (Sit-up)',
+    label: 'Sit-up',
     trackingType: 'reps',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_HIP, COCO.L_KNEE],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_HIP, COCO.R_KNEE],
@@ -282,7 +255,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   plank: {
     id: 'plank',
-    label: 'Plank (Đếm giây)',
+    label: 'Plank',
     trackingType: 'hold',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_HIP, COCO.L_ANKLE],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_HIP, COCO.R_ANKLE],
@@ -295,7 +268,7 @@ export const EXERCISE_POSE_CONFIGS: Record<BuiltinPosePreset, ExercisePoseConfig
   },
   dead_hang: {
     id: 'dead_hang',
-    label: 'Treo xà tĩnh (Đếm giây)',
+    label: 'Dead Hang',
     trackingType: 'hold',
     leftTriplet: [COCO.L_SHOULDER, COCO.L_ELBOW, COCO.L_WRIST],
     rightTriplet: [COCO.R_SHOULDER, COCO.R_ELBOW, COCO.R_WRIST],
@@ -599,16 +572,6 @@ export class RepCounterEngine {
         }
         if (this.baseline && Math.abs(m.w.y - this.baseline.wristY) > 0.11) {
           return { valid: false, warning: 'Giữ hai tay cố định trên sàn' };
-        }
-        return { valid: true, warning: null };
-      }
-
-      case 'pike_pushup': {
-        if (!hasHip || m.h.y >= m.s.y - 0.02) {
-          return { valid: false, warning: 'Đẩy hông cao hơn vai tạo chữ V ngược' };
-        }
-        if (m.w.y <= m.s.y + 0.03) {
-          return { valid: false, warning: 'Chống tay cố định dưới sàn' };
         }
         return { valid: true, warning: null };
       }
@@ -1104,8 +1067,11 @@ export interface CameraControllerCallbacks {
   onStatus: (status: 'loading' | 'running' | 'error', message?: string) => void;
 }
 
+const MIN_INFER_INTERVAL_MS = 50; // ~20fps ONNX inference cap while keeping 60fps overlay smooth
+
 /**
  * 100% Offline RTMPose ONNX controller running immediately with zero setup delay.
+ * Explicitly disposes every input/output ort.Tensor per frame to prevent WKWebView memory leaks.
  */
 export class AiCameraController {
   private session: ort.InferenceSession | null = null;
@@ -1116,6 +1082,7 @@ export class AiCameraController {
   private smoothedPose: PosePoint[] | null = null;
   private lastTick: RepTickResult | null = null;
   private inferring = false;
+  private lastInferAtMs = 0;
   private running = false;
   private engine: RepCounterEngine;
 
@@ -1148,15 +1115,10 @@ export class AiCameraController {
     }
     const modelBytes = new Uint8Array(await modelRes.arrayBuffer());
 
-    try {
-      this.session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ['webgpu', 'wasm']
-      });
-    } catch {
-      this.session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ['wasm']
-      });
-    }
+    // Prefer deterministic WASM SIMD on iOS WKWebView to avoid WebGPU JSEP buffer Jetsam crashes
+    this.session = await ort.InferenceSession.create(modelBytes, {
+      executionProviders: ['wasm']
+    });
     return this.session;
   }
 
@@ -1222,7 +1184,50 @@ export class AiCameraController {
       callbacks.onStatus('running', 'RTMPose AI sẵn sàng');
       const ctx = canvas.getContext('2d');
 
-      const loop = () => {
+      const runInferenceFrame = async () => {
+        if (!this.running || !this.session || !this.prepCanvas) {
+          this.inferring = false;
+          return;
+        }
+        let inputTensor: ort.Tensor | null = null;
+        let outputs: ort.InferenceSession.OnnxValueMapType | null = null;
+        try {
+          const meta = preprocessVideoToRtmposeTensor(video, this.prepCanvas, this.tensorBuffer);
+          inputTensor = new ort.Tensor('float32', this.tensorBuffer, [
+            1,
+            3,
+            RTMPOSE_MODEL_H,
+            RTMPOSE_MODEL_W
+          ]);
+          const inputName = this.session.inputNames[0] ?? 'input';
+          outputs = await this.session.run({ [inputName]: inputTensor });
+          if (!this.running || !this.session) return;
+
+          const sxTensor = outputs[this.session.outputNames[0] ?? 'simcc_x'];
+          const syTensor = outputs[this.session.outputNames[1] ?? 'simcc_y'];
+          const rawPts = decodeSimCC(
+            sxTensor.data as Float32Array,
+            syTensor.data as Float32Array,
+            meta
+          );
+          const pts = this.smoothKeypoints(rawPts);
+          const tick = this.engine.update(pts, Date.now());
+          this.lastTick = tick;
+          callbacks.onTick(tick);
+        } catch {
+          // Ignore transient frame failure
+        } finally {
+          inputTensor?.dispose();
+          if (outputs) {
+            for (const tensor of Object.values(outputs)) {
+              (tensor as { dispose?: () => void }).dispose?.();
+            }
+          }
+          this.inferring = false;
+        }
+      };
+
+      const loop = (nowPerf: number) => {
         if (!this.running) return;
         if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
           if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
@@ -1234,40 +1239,15 @@ export class AiCameraController {
             drawPoseOverlay(ctx, this.smoothedPose, canvas.width, canvas.height, this.lastTick, true);
           }
 
-          if (!this.inferring && this.session && this.prepCanvas) {
+          if (
+            !this.inferring &&
+            this.session &&
+            this.prepCanvas &&
+            nowPerf - this.lastInferAtMs >= MIN_INFER_INTERVAL_MS
+          ) {
             this.inferring = true;
-            const meta = preprocessVideoToRtmposeTensor(video, this.prepCanvas, this.tensorBuffer);
-            const inputTensor = new ort.Tensor('float32', this.tensorBuffer, [
-              1,
-              3,
-              RTMPOSE_MODEL_H,
-              RTMPOSE_MODEL_W
-            ]);
-            const inputName = this.session.inputNames[0] ?? 'input';
-
-            void this.session
-              .run({ [inputName]: inputTensor })
-              .then((outputs) => {
-                if (!this.running) return;
-                const sxTensor = outputs[this.session!.outputNames[0] ?? 'simcc_x'];
-                const syTensor = outputs[this.session!.outputNames[1] ?? 'simcc_y'];
-                const rawPts = decodeSimCC(
-                  sxTensor.data as Float32Array,
-                  syTensor.data as Float32Array,
-                  meta
-                );
-                const pts = this.smoothKeypoints(rawPts);
-                const tick = this.engine.update(pts, Date.now());
-                this.lastTick = tick;
-                if (ctx) {
-                  drawPoseOverlay(ctx, pts, canvas.width, canvas.height, tick, true);
-                }
-                callbacks.onTick(tick);
-              })
-              .catch(() => {})
-              .finally(() => {
-                this.inferring = false;
-              });
+            this.lastInferAtMs = nowPerf;
+            void runInferenceFrame();
           }
         }
         this.rafId = requestAnimationFrame(loop);
@@ -1284,11 +1264,17 @@ export class AiCameraController {
   stop(video?: HTMLVideoElement | null, canvas?: HTMLCanvasElement | null): void {
     this.running = false;
     this.inferring = false;
+    this.lastInferAtMs = 0;
     this.smoothedPose = null;
     this.lastTick = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.prepCanvas) {
+      this.prepCanvas.width = 0;
+      this.prepCanvas.height = 0;
+      this.prepCanvas = null;
     }
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
@@ -1306,7 +1292,10 @@ export class AiCameraController {
 
   dispose(): void {
     this.stop();
-    void this.session?.release();
+    const sess = this.session;
     this.session = null;
+    if (sess) {
+      void sess.release().catch(() => {});
+    }
   }
 }

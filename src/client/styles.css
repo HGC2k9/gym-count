@@ -1087,37 +1087,125 @@ select:focus-visible {
 .ba-label--before { left: 10px; }
 .ba-label--after { right: 10px; color: #86EFAC; }
 
-.photo-grid {
+/* Stacked Swipeable Photo Deck (iOS Card Stack) */
+.vault-deck-wrap {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.photo-card {
   min-width: 0;
-  background: var(--color-surface-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
+  gap: 12px;
 }
 
-.photo-thumb {
+.vault-deck {
+  position: relative;
   width: 100%;
   aspect-ratio: 3 / 4;
+  max-height: 410px;
+  padding-bottom: 18px;
+  touch-action: pan-y;
+  user-select: none;
+  overflow: hidden;
+  border-radius: 20px;
+}
+
+.vault-card {
+  position: absolute;
+  inset: 0 0 18px 0;
+  border-radius: 20px;
+  overflow: hidden;
+  background: #0B1222;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+  touch-action: pan-y;
+  transform-origin: 50% 82%;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  will-change: transform, opacity;
+}
+
+.vault-card--pos-0 {
+  z-index: 4;
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+  cursor: grab;
+}
+
+.vault-card--pos-1 {
+  z-index: 3;
+  transform: translate3d(0, 10px, 0) scale(0.95);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.vault-card--pos-2 {
+  z-index: 2;
+  transform: translate3d(0, 18px, 0) scale(0.9);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.vault-card--dragging {
+  transition: none;
+  cursor: grabbing;
+}
+
+.vault-card-img {
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   display: block;
   background: #020617;
+  pointer-events: none;
 }
 
-.photo-meta {
-  padding: 10px;
+.vault-card-delete {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  background: rgba(9, 15, 28, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #FCA5A5;
+  display: grid;
+  place-items: center;
+}
+
+.vault-card-overlay {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 4;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(9, 15, 28, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.vault-deck-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vault-deck-counter {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  font-size: 0.84rem;
+  font-weight: 800;
 }
 
 /* In-app Vault Shutter Controls */
@@ -1205,9 +1293,16 @@ select:focus-visible {
   transform: translateX(20px);
 }
 
-.input-field {
+.input-field,
+input[type='time'],
+input[type='url'],
+input[type='text'],
+input[type='number'],
+select.input-field {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
+  box-sizing: border-box;
   min-height: 46px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -1215,6 +1310,23 @@ select:focus-visible {
   background: #090F1C;
   color: var(--color-foreground);
   font-size: 16px;
+  display: block;
+}
+
+input[type='time'] {
+  -webkit-appearance: none;
+  appearance: none;
+  overflow: hidden;
+  line-height: 1.3;
+}
+
+.setting-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Bottom Tab Bar (4 tabs) */
