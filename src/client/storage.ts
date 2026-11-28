@@ -38,8 +38,6 @@ export function getDefaultSettings(): AppSettings {
     hapticsEnabled: true,
     autoStartRestTimer: true,
     restPresetSec: 90,
-    setupDelaySec: 3,
-    volumeShortcutEnabled: true,
     dailyReminderEnabled: false,
     dailyReminderHour: 18,
     dailyReminderMinute: 0,
@@ -83,25 +81,67 @@ function writeLocalCache(key: string, value: string): void {
   }
 }
 
+function sanitizeSets(raw: unknown): WorkoutSet[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (s): s is WorkoutSet =>
+        Boolean(
+          s &&
+            typeof s === 'object' &&
+            typeof (s as WorkoutSet).id === 'string' &&
+            typeof (s as WorkoutSet).exerciseId === 'string' &&
+            typeof (s as WorkoutSet).reps === 'number'
+        )
+    )
+    .map((s) => ({
+      id: s.id,
+      exerciseId: s.exerciseId,
+      reps: s.reps,
+      timestamp: s.timestamp,
+      dateKey: s.dateKey,
+      source: s.source
+    }));
+}
+
+function sanitizePhotos(raw: unknown): ProgressPhotoEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (p): p is ProgressPhotoEntry =>
+        Boolean(p && typeof p === 'object' && typeof (p as ProgressPhotoEntry).id === 'string')
+    )
+    .map((p) => ({
+      id: p.id,
+      dateKey: p.dateKey,
+      timestamp: p.timestamp,
+      fileName: p.fileName,
+      mimeType: p.mimeType,
+      ...(p.note ? { note: p.note } : {}),
+      totalRepsThatDay: p.totalRepsThatDay,
+      ...(p.inlineDataUrl ? { inlineDataUrl: p.inlineDataUrl } : {})
+    }));
+}
+
 /** Synchronous 0ms snapshot from localStorage cache for instant initial paint. */
 export function loadSyncSnapshot(): PersistedState {
   const defaults = getDefaultSettings();
-  const sets = safeParse<WorkoutSet[]>(readLocalCache(STORAGE_KEYS.SETS), []);
+  const sets = sanitizeSets(safeParse<unknown>(readLocalCache(STORAGE_KEYS.SETS), []));
   const customExercises = safeParse<ExerciseDefinition[]>(
     readLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES),
     []
   );
   const aims = safeParse<Record<string, number>>(readLocalCache(STORAGE_KEYS.AIMS), {});
-  const photos = safeParse<ProgressPhotoEntry[]>(readLocalCache(STORAGE_KEYS.PHOTOS), []);
+  const photos = sanitizePhotos(safeParse<unknown>(readLocalCache(STORAGE_KEYS.PHOTOS), []));
   const savedSettings = safeParse<Partial<AppSettings>>(
     readLocalCache(STORAGE_KEYS.SETTINGS),
     {}
   );
   return {
-    sets: Array.isArray(sets) ? sets : [],
+    sets,
     customExercises: Array.isArray(customExercises) ? customExercises : [],
     aims: aims && typeof aims === 'object' ? aims : {},
-    photos: Array.isArray(photos) ? photos : [],
+    photos,
     settings: {
       ...defaults,
       ...savedSettings,
@@ -124,13 +164,13 @@ export async function hydrateFromPreferences(
       prefs.get({ key: STORAGE_KEYS.SETTINGS })
     ]);
 
-    const sets = setsRes.value ? safeParse<WorkoutSet[]>(setsRes.value, sync.sets) : sync.sets;
+    const sets = setsRes.value ? sanitizeSets(safeParse<unknown>(setsRes.value, sync.sets)) : sync.sets;
     const customExercises = exRes.value
       ? safeParse<ExerciseDefinition[]>(exRes.value, sync.customExercises)
       : sync.customExercises;
     const aims = aimsRes.value ? safeParse<Record<string, number>>(aimsRes.value, sync.aims) : sync.aims;
     const photos = photosRes.value
-      ? safeParse<ProgressPhotoEntry[]>(photosRes.value, sync.photos)
+      ? sanitizePhotos(safeParse<unknown>(photosRes.value, sync.photos))
       : sync.photos;
     const savedSettings = settingsRes.value
       ? safeParse<Partial<AppSettings>>(settingsRes.value, {})
@@ -138,10 +178,10 @@ export async function hydrateFromPreferences(
 
     const defaults = getDefaultSettings();
     const state: PersistedState = {
-      sets: Array.isArray(sets) ? sets : [],
+      sets,
       customExercises: Array.isArray(customExercises) ? customExercises : [],
       aims: aims && typeof aims === 'object' ? aims : {},
-      photos: Array.isArray(photos) ? photos : [],
+      photos,
       settings: {
         ...defaults,
         ...sync.settings,
@@ -210,8 +250,7 @@ export function createWorkoutSet(
   exerciseId: string,
   reps: number,
   source: WorkoutSet['source'] = 'manual',
-  nowMs = Date.now(),
-  tag?: string
+  nowMs = Date.now()
 ): WorkoutSet {
   const safeReps = Math.max(1, Math.round(reps));
   return {
@@ -220,8 +259,7 @@ export function createWorkoutSet(
     reps: safeReps,
     timestamp: nowMs,
     dateKey: toLocalDateKey(nowMs),
-    source,
-    ...(tag ? { tag } : {})
+    source
   };
 }
 
@@ -254,12 +292,25 @@ export function getTodayTotalReps(
   return getTodaySets(sets, nowMs, exerciseId).reduce((sum, s) => sum + s.reps, 0);
 }
 
+/** Dynamically compute the all-time single-set Personal Record from current sets. */
 export function getExercisePR(sets: readonly WorkoutSet[], exerciseId: string): number {
   let max = 0;
   for (const s of sets) {
     if (s.exerciseId === exerciseId && s.reps > max) max = s.reps;
   }
   return max;
+}
+
+/** Dynamically determine which set IDs currently hold the single-set PR for their exercise. */
+export function getCurrentPrSetIds(sets: readonly WorkoutSet[]): Set<string> {
+  const bestByEx = new Map<string, WorkoutSet>();
+  for (const s of sets) {
+    const prev = bestByEx.get(s.exerciseId);
+    if (!prev || s.reps > prev.reps || (s.reps === prev.reps && s.timestamp > prev.timestamp)) {
+      bestByEx.set(s.exerciseId, s);
+    }
+  }
+  return new Set(Array.from(bestByEx.values(), (s) => s.id));
 }
 
 export function getExerciseBestDailyTotal(
@@ -414,13 +465,10 @@ export function parseBackupJson(raw: string): PersistedState {
 
   const defaults = getDefaultSettings();
   return {
-    sets: parsed.sets.filter(
-      (s): s is WorkoutSet =>
-        Boolean(s && typeof s.id === 'string' && typeof s.exerciseId === 'string' && typeof s.reps === 'number')
-    ),
+    sets: sanitizeSets(parsed.sets),
     customExercises: Array.isArray(parsed.customExercises) ? parsed.customExercises : [],
     aims: parsed.aims && typeof parsed.aims === 'object' ? parsed.aims : {},
-    photos: Array.isArray(parsed.photos) ? parsed.photos : [],
+    photos: sanitizePhotos(parsed.photos),
     settings: {
       ...defaults,
       ...(parsed.settings ?? {})

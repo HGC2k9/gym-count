@@ -1,257 +1,267 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculateAngle,
+  COCO,
+  COCO_KEYPOINT_COUNT,
+  RTMPOSE_MODEL_H,
+  RTMPOSE_MODEL_W,
+  RTMPOSE_SIMCC_SPLIT,
   RepCounterEngine,
+  decodeSimCC,
   type PosePoint
 } from '../src/client/pose-counter';
 
-function makeLandmarks(): PosePoint[] {
-  return Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.99 }));
-}
-
-function setTriplet(
-  lm: PosePoint[],
-  triplet: readonly [number, number, number],
-  a: PosePoint,
-  b: PosePoint,
-  c: PosePoint
-): void {
-  lm[triplet[0]] = { ...a, visibility: 0.98 };
-  lm[triplet[1]] = { ...b, visibility: 0.98 };
-  lm[triplet[2]] = { ...c, visibility: 0.98 };
-}
-
-/** Build a realistic horizontal push-up / plank pose with collinear shoulder-hip-ankle (~175°). */
-function makeHorizontalPushupPose(elbowAngleDeg: number): PosePoint[] {
-  const lm = makeLandmarks();
-  const isBottom = elbowAngleDeg < 110;
-  const sPos = isBottom ? { x: 0.3, y: 0.74 } : { x: 0.3, y: 0.62 };
-  const ePos = isBottom ? { x: 0.19, y: 0.77 } : { x: 0.3, y: 0.74 };
-  const wPos = { x: 0.3, y: 0.86 };
-  const h = isBottom ? { x: 0.58, y: 0.76 } : { x: 0.58, y: 0.66 };
-  const k = isBottom ? { x: 0.72, y: 0.77 } : { x: 0.72, y: 0.68 };
-  const a = isBottom ? { x: 0.86, y: 0.78 } : { x: 0.86, y: 0.7 };
-
-  setTriplet(lm, [11, 13, 15], sPos, ePos, wPos);
-  setTriplet(lm, [12, 14, 16], sPos, ePos, wPos);
-  lm[23] = { ...h, visibility: 0.98 };
-  lm[24] = { ...h, visibility: 0.98 };
-  lm[25] = { ...k, visibility: 0.98 };
-  lm[26] = { ...k, visibility: 0.98 };
-  lm[27] = { ...a, visibility: 0.98 };
-  lm[28] = { ...a, visibility: 0.98 };
-  return lm;
-}
-
-/** Build a standing upright pose waving arms (push-up cheat test). */
-function makeStandingArmWavePose(elbowAngleDeg: number): PosePoint[] {
-  const lm = makeLandmarks();
-  const s = { x: 0.5, y: 0.3 };
-  const e = { x: 0.5, y: 0.45 };
-  const rad = ((180 - elbowAngleDeg) * Math.PI) / 180;
-  const w = { x: e.x + 0.15 * Math.sin(rad), y: e.y + 0.15 * Math.cos(rad) };
-  setTriplet(lm, [11, 13, 15], s, e, w);
-  setTriplet(lm, [12, 14, 16], s, e, w);
-  lm[23] = { x: 0.5, y: 0.6, visibility: 0.98 };
-  lm[24] = { x: 0.5, y: 0.6, visibility: 0.98 };
-  lm[25] = { x: 0.5, y: 0.78, visibility: 0.98 };
-  lm[26] = { x: 0.5, y: 0.78, visibility: 0.98 };
-  lm[27] = { x: 0.5, y: 0.95, visibility: 0.98 };
-  lm[28] = { x: 0.5, y: 0.95, visibility: 0.98 };
-  return lm;
-}
-
-function makePullupPose(phase: 'hang' | 'top', cheatStaticShoulder = false): PosePoint[] {
-  const lm = makeLandmarks();
-  const wristY = 0.15;
-  const shoulderY = phase === 'hang' || cheatStaticShoulder ? 0.38 : 0.24;
-  const hipY = shoulderY + 0.28;
-  const elbow =
-    phase === 'hang'
-      ? { x: 0.42, y: 0.265 }
-      : { x: 0.28, y: 0.3 }; // flexed ~70°
-  setTriplet(lm, [11, 13, 15], { x: 0.42, y: shoulderY }, elbow, { x: 0.42, y: wristY });
-  setTriplet(lm, [12, 14, 16], { x: 0.58, y: shoulderY }, { x: 1 - elbow.x, y: elbow.y }, { x: 0.58, y: wristY });
-  lm[23] = { x: 0.43, y: hipY, visibility: 0.98 };
-  lm[24] = { x: 0.57, y: hipY, visibility: 0.98 };
-  return lm;
-}
-
-function makeCurlPose(elbowAngleDeg: number, swingElbowX = 0): PosePoint[] {
-  const lm = makeLandmarks();
-  const s = { x: 0.45, y: 0.3 };
-  const e = { x: 0.45 + swingElbowX, y: 0.48 };
-  const rad = ((180 - elbowAngleDeg) * Math.PI) / 180;
-  const w = { x: e.x + 0.18 * Math.sin(rad), y: e.y + 0.18 * Math.cos(rad) };
-  setTriplet(lm, [11, 13, 15], s, e, w);
-  setTriplet(lm, [12, 14, 16], s, e, w);
-  lm[23] = { x: 0.45, y: 0.6, visibility: 0.98 };
-  lm[24] = { x: 0.45, y: 0.6, visibility: 0.98 };
-  return lm;
-}
-
-function makeLateralRaisePose(abductionDeg: number, torsoShiftX = 0): PosePoint[] {
-  const lm = makeLandmarks();
-  const s = { x: 0.4 + torsoShiftX, y: 0.32 };
-  const h = { x: 0.4, y: 0.62 };
-  const rad = (abductionDeg * Math.PI) / 180;
-  const e = { x: s.x - 0.18 * Math.sin(rad), y: s.y + 0.18 * Math.cos(rad) };
-  lm[23] = { ...h, visibility: 0.98 };
-  lm[24] = { ...h, visibility: 0.98 };
-  lm[11] = { ...s, visibility: 0.98 };
-  lm[12] = { ...s, visibility: 0.98 };
-  lm[13] = { ...e, visibility: 0.98 };
-  lm[14] = { ...e, visibility: 0.98 };
-  lm[15] = { x: e.x - 0.12 * Math.sin(rad), y: e.y + 0.12 * Math.cos(rad), visibility: 0.98 };
-  lm[16] = { ...lm[15] };
-  return lm;
-}
-
-function makeSquatPose(kneeAngleDeg: number, dropHips: boolean): PosePoint[] {
-  const lm = makeLandmarks();
-  const isBottom = kneeAngleDeg < 120;
-  if (!isBottom) {
-    const s = { x: 0.5, y: 0.24 };
-    const h = { x: 0.5, y: 0.52 };
-    const k = { x: 0.51, y: 0.73 };
-    const a = { x: 0.5, y: 0.94 };
-    lm[11] = { ...s, visibility: 0.98 };
-    lm[12] = { ...s, visibility: 0.98 };
-    setTriplet(lm, [23, 25, 27], h, k, a);
-    setTriplet(lm, [24, 26, 28], h, k, a);
-    return lm;
+function makeCocoLandmarks(overrides: Partial<Record<number, PosePoint>>): PosePoint[] {
+  const pts: PosePoint[] = Array.from({ length: COCO_KEYPOINT_COUNT }, () => ({
+    x: 0.5,
+    y: 0.5,
+    visibility: 0.85
+  }));
+  for (const [idx, pt] of Object.entries(overrides)) {
+    if (pt) pts[Number(idx)] = { visibility: 0.92, ...pt };
   }
-
-  const h = { x: 0.45, y: dropHips ? 0.72 : 0.52 };
-  const s = { x: 0.48, y: h.y - 0.26 };
-  const k = { x: 0.6, y: h.y };
-  const a = { x: 0.6, y: h.y + 0.22 };
-  lm[11] = { ...s, visibility: 0.98 };
-  lm[12] = { ...s, visibility: 0.98 };
-  setTriplet(lm, [23, 25, 27], h, k, a);
-  setTriplet(lm, [24, 26, 28], h, k, a);
-  return lm;
+  return pts;
 }
 
-describe('calculateAngle', () => {
-  it('computes 90, 180, and 45 degree angles accurately', () => {
-    expect(calculateAngle({ x: 0, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 0 })).toBeCloseTo(90, 4);
-    expect(calculateAngle({ x: 0, y: -1 }, { x: 0, y: 0 }, { x: 0, y: 1 })).toBeCloseTo(180, 4);
-    expect(calculateAngle({ x: 0, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 1 })).toBeCloseTo(45, 4);
+describe('decodeSimCC', () => {
+  it('decodes SimCC peaks with sub-pixel refinement and letterbox unprojection', () => {
+    const xBins = RTMPOSE_MODEL_W * RTMPOSE_SIMCC_SPLIT;
+    const yBins = RTMPOSE_MODEL_H * RTMPOSE_SIMCC_SPLIT;
+    const simccX = new Float32Array(COCO_KEYPOINT_COUNT * xBins);
+    const simccY = new Float32Array(COCO_KEYPOINT_COUNT * yBins);
+
+    // Place COCO.NOSE at exact bin x=192 (with right neighbor higher -> 192.25 -> 96.125px), y=256 (128px)
+    simccX[COCO.NOSE * xBins + 191] = 0.2;
+    simccX[COCO.NOSE * xBins + 192] = 0.88;
+    simccX[COCO.NOSE * xBins + 193] = 0.4;
+
+    simccY[COCO.NOSE * yBins + 255] = 0.3;
+    simccY[COCO.NOSE * yBins + 256] = 0.72;
+    simccY[COCO.NOSE * yBins + 257] = 0.3;
+
+    const points = decodeSimCC(simccX, simccY, {
+      scale: 0.3,
+      padX: 0,
+      padY: 56,
+      srcW: 640,
+      srcH: 480
+    });
+
+    expect(points).toHaveLength(COCO_KEYPOINT_COUNT);
+    expect(points[COCO.NOSE].x).toBeCloseTo(96.125 / 192, 4);
+    expect(points[COCO.NOSE].y).toBeCloseTo((128 - 56) / 144, 4);
+    expect(points[COCO.NOSE].visibility).toBeCloseTo(0.72, 4);
   });
 });
 
-describe('Anti-Cheat RepCounterEngine', () => {
-  function stepFrames(engine: RepCounterEngine, lm: PosePoint[], startMs: number, count = 4) {
-    let completed = 0;
-    let last = engine.update(lm, startMs);
-    if (last.repCompleted) completed += 1;
-    for (let i = 1; i < count; i += 1) {
-      last = engine.update(lm, startMs + i * 140);
-      if (last.repCompleted) completed += 1;
-    }
-    return { last, completed };
-  }
-
-  it('Push-up: counts horizontal straight-body reps and rejects standing arm waves', () => {
+describe('RepCounterEngine (COCO-17 RTMPose Anti-Cheat)', () => {
+  it('counts a full horizontal push-up and rejects standing upright arm bends', () => {
     const engine = new RepCounterEngine('pushup');
+    let t = 1000;
 
-    // Anti-cheat: standing upright waving elbows must trigger invalid horizontal warning & 0 reps
-    const cheat1 = stepFrames(engine, makeStandingArmWavePose(165), 1000);
-    expect(cheat1.last.formQuality).toBe('invalid');
-    expect(cheat1.last.formWarning).toContain('nằm ngang');
-    stepFrames(engine, makeStandingArmWavePose(80), 2000);
-    const cheatEnd = stepFrames(engine, makeStandingArmWavePose(165), 3000);
-    expect(cheatEnd.last.reps).toBe(0);
+    // Anti-cheat: standing upright flexing elbow must be rejected
+    const standingCheat = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.5, y: 0.25 },
+      [COCO.R_SHOULDER]: { x: 0.52, y: 0.25, visibility: 0.4 },
+      [COCO.L_ELBOW]: { x: 0.56, y: 0.38 },
+      [COCO.L_WRIST]: { x: 0.46, y: 0.28 },
+      [COCO.L_HIP]: { x: 0.5, y: 0.55 },
+      [COCO.L_KNEE]: { x: 0.5, y: 0.75 },
+      [COCO.L_ANKLE]: { x: 0.5, y: 0.92 }
+    });
+    const cheatTick = engine.update(standingCheat, t);
+    expect(cheatTick.formQuality).toBe('invalid');
+    expect(cheatTick.formWarning).toContain('nằm ngang');
+    expect(cheatTick.reps).toBe(0);
 
-    // Real horizontal push-up counts +1
-    stepFrames(engine, makeHorizontalPushupPose(165), 4000);
-    stepFrames(engine, makeHorizontalPushupPose(82), 5000);
-    const valid = stepFrames(engine, makeHorizontalPushupPose(165), 6000);
-    expect(valid.completed).toBe(1);
-    expect(valid.last.reps).toBe(1);
+    // Valid horizontal top plank position
+    const topPlank = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.3, y: 0.5 },
+      [COCO.R_SHOULDER]: { x: 0.3, y: 0.5, visibility: 0.4 },
+      [COCO.L_ELBOW]: { x: 0.3, y: 0.65 },
+      [COCO.L_WRIST]: { x: 0.32, y: 0.8 },
+      [COCO.L_HIP]: { x: 0.55, y: 0.52 },
+      [COCO.L_KNEE]: { x: 0.7, y: 0.52 },
+      [COCO.L_ANKLE]: { x: 0.85, y: 0.52 }
+    });
+    // Valid bottom position (hands stay anchored on floor at y=0.80, body lowers horizontally)
+    const bottomPlank = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.3, y: 0.72 },
+      [COCO.R_SHOULDER]: { x: 0.3, y: 0.72, visibility: 0.4 },
+      [COCO.L_ELBOW]: { x: 0.4, y: 0.73 },
+      [COCO.L_WRIST]: { x: 0.32, y: 0.8 },
+      [COCO.L_HIP]: { x: 0.55, y: 0.7 },
+      [COCO.L_KNEE]: { x: 0.7, y: 0.69 },
+      [COCO.L_ANKLE]: { x: 0.85, y: 0.68 }
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      t += 120;
+      engine.update(topPlank, t);
+    }
+    for (let i = 0; i < 4; i += 1) {
+      t += 120;
+      engine.update(bottomPlank, t);
+    }
+    let lastTick = engine.update(topPlank, (t += 120));
+    for (let i = 0; i < 4; i += 1) {
+      lastTick = engine.update(topPlank, (t += 120));
+    }
+
+    expect(engine.getReps()).toBe(1);
+    expect(lastTick.reps).toBe(1);
   });
 
-  it('Pull-up: requires vertical shoulder rise and rejects static-body arm bending', () => {
+  it('requires real shoulder vertical displacement on pull-ups', () => {
     const engine = new RepCounterEngine('pullup');
+    let t = 1000;
 
-    stepFrames(engine, makePullupPose('hang'), 1000);
-    // Cheat: bend arms without lifting shoulders upward
-    const fakePeak = stepFrames(engine, makePullupPose('top', true), 2000);
-    expect(fakePeak.last.formQuality).toBe('invalid');
-    const fakeEnd = stepFrames(engine, makePullupPose('hang'), 3000);
-    expect(fakeEnd.last.reps).toBe(0);
+    const hang = makeCocoLandmarks({
+      [COCO.L_WRIST]: { x: 0.42, y: 0.2 },
+      [COCO.L_ELBOW]: { x: 0.41, y: 0.34 },
+      [COCO.L_SHOULDER]: { x: 0.42, y: 0.48 },
+      [COCO.L_HIP]: { x: 0.42, y: 0.72 }
+    });
 
-    // Valid pull-up: shoulders lift toward wrists
-    stepFrames(engine, makePullupPose('top', false), 4000);
-    const real = stepFrames(engine, makePullupPose('hang'), 5000);
-    expect(real.completed).toBe(1);
-    expect(real.last.reps).toBe(1);
+    // Cheat: bend arms to <= peakAngle while shoulders fail to rise >= 0.04
+    const fakePull = makeCocoLandmarks({
+      [COCO.L_WRIST]: { x: 0.42, y: 0.28 },
+      [COCO.L_ELBOW]: { x: 0.32, y: 0.42 },
+      [COCO.L_SHOULDER]: { x: 0.42, y: 0.46 },
+      [COCO.L_HIP]: { x: 0.42, y: 0.7 }
+    });
+
+    for (let i = 0; i < 3; i += 1) engine.update(hang, (t += 120));
+    let blockedTick = engine.update(fakePull, (t += 120));
+    for (let i = 0; i < 4; i += 1) blockedTick = engine.update(fakePull, (t += 120));
+    expect(blockedTick.formWarning).toContain('Kéo thân người lên cao');
+    for (let i = 0; i < 4; i += 1) engine.update(hang, (t += 120));
+    expect(engine.getReps()).toBe(0);
+
+    // Real pull-up: wrists fixed at bar (y=0.20), shoulders pulled way up (y=0.28)
+    const topPull = makeCocoLandmarks({
+      [COCO.L_WRIST]: { x: 0.42, y: 0.2 },
+      [COCO.L_ELBOW]: { x: 0.3, y: 0.35 },
+      [COCO.L_SHOULDER]: { x: 0.42, y: 0.28 },
+      [COCO.L_HIP]: { x: 0.42, y: 0.54 }
+    });
+    for (let i = 0; i < 4; i += 1) engine.update(topPull, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(hang, (t += 120));
+    expect(engine.getReps()).toBe(1);
   });
 
-  it('Dumbbell Curl: counts strict curls and rejects elbow swinging', () => {
+  it('locks elbow against torso on curls and blocks swinging elbows', () => {
     const engine = new RepCounterEngine('curl');
-    stepFrames(engine, makeCurlPose(165, 0), 1000);
+    let t = 1000;
 
-    // Cheat: swing elbow far away from torso
-    const swing = stepFrames(engine, makeCurlPose(48, 0.25), 2000);
-    expect(swing.last.formQuality).toBe('invalid');
-    const swingEnd = stepFrames(engine, makeCurlPose(165, 0), 3000);
-    expect(swingEnd.last.reps).toBe(0);
+    const curlDown = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.45, y: 0.25 },
+      [COCO.L_ELBOW]: { x: 0.46, y: 0.42 },
+      [COCO.L_WRIST]: { x: 0.47, y: 0.58 },
+      [COCO.L_HIP]: { x: 0.45, y: 0.55 }
+    });
+    const curlUpStrict = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.45, y: 0.25 },
+      [COCO.L_ELBOW]: { x: 0.46, y: 0.42 },
+      [COCO.L_WRIST]: { x: 0.44, y: 0.26 },
+      [COCO.L_HIP]: { x: 0.45, y: 0.55 }
+    });
+    const curlSwingCheat = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.45, y: 0.25 },
+      [COCO.L_ELBOW]: { x: 0.7, y: 0.42 },
+      [COCO.L_WRIST]: { x: 0.65, y: 0.25 },
+      [COCO.L_HIP]: { x: 0.45, y: 0.55 }
+    });
 
-    // Strict curl
-    stepFrames(engine, makeCurlPose(45, 0), 4000);
-    const valid = stepFrames(engine, makeCurlPose(165, 0), 5000);
-    expect(valid.completed).toBe(1);
-    expect(valid.last.reps).toBe(1);
+    for (let i = 0; i < 3; i += 1) engine.update(curlDown, (t += 120));
+    const swingTick = engine.update(curlSwingCheat, (t += 120));
+    expect(swingTick.formQuality).toBe('invalid');
+    expect(swingTick.formWarning).toContain('khuỷu tay');
+
+    for (let i = 0; i < 3; i += 1) engine.update(curlDown, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(curlUpStrict, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(curlDown, (t += 120));
+    expect(engine.getReps()).toBe(1);
   });
 
-  it('Lateral Raise: tracks increasing abduction angle and blocks torso swaying', () => {
+  it('counts lateral raises using hip-shoulder-elbow abduction angle', () => {
     const engine = new RepCounterEngine('lateral_raise');
-    stepFrames(engine, makeLateralRaisePose(18, 0), 1000);
-    stepFrames(engine, makeLateralRaisePose(85, 0), 2000);
-    const valid = stepFrames(engine, makeLateralRaisePose(18, 0), 3000);
-    expect(valid.completed).toBe(1);
-    expect(valid.last.reps).toBe(1);
+    let t = 1000;
 
-    // Sway torso sideways mid-raise -> invalid
-    const sway = stepFrames(engine, makeLateralRaisePose(85, 0.18), 4000);
-    expect(sway.last.formQuality).toBe('invalid');
+    const armDown = makeCocoLandmarks({
+      [COCO.L_HIP]: { x: 0.45, y: 0.55 },
+      [COCO.L_SHOULDER]: { x: 0.45, y: 0.25 },
+      [COCO.L_ELBOW]: { x: 0.42, y: 0.45 }
+    });
+    const armRaised = makeCocoLandmarks({
+      [COCO.L_HIP]: { x: 0.45, y: 0.55 },
+      [COCO.L_SHOULDER]: { x: 0.45, y: 0.25 },
+      [COCO.L_ELBOW]: { x: 0.22, y: 0.25 }
+    });
+
+    for (let i = 0; i < 3; i += 1) engine.update(armDown, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(armRaised, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(armDown, (t += 120));
+    expect(engine.getReps()).toBe(1);
   });
 
-  it('Squat: requires hip Y drop near knee and rejects shallow/no-hip-drop cheat', () => {
+  it('verifies hip drop depth on squats and blocks shallow knee bends', () => {
     const engine = new RepCounterEngine('squat');
-    stepFrames(engine, makeSquatPose(170, false), 1000);
+    let t = 1000;
 
-    // Knee angle low without hip dropping -> blocked
-    const noDrop = stepFrames(engine, makeSquatPose(90, false), 2000);
-    expect(noDrop.last.formQuality).toBe('invalid');
-    const noDropEnd = stepFrames(engine, makeSquatPose(170, false), 3000);
-    expect(noDropEnd.last.reps).toBe(0);
+    const stand = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.5, y: 0.22 },
+      [COCO.L_HIP]: { x: 0.5, y: 0.5 },
+      [COCO.L_KNEE]: { x: 0.5, y: 0.72 },
+      [COCO.L_ANKLE]: { x: 0.5, y: 0.92 }
+    });
+    const shallowCheat = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.5, y: 0.24 },
+      [COCO.L_HIP]: { x: 0.5, y: 0.52 },
+      [COCO.L_KNEE]: { x: 0.7, y: 0.7 },
+      [COCO.L_ANKLE]: { x: 0.5, y: 0.92 }
+    });
+    const deepSquat = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.46, y: 0.48 },
+      [COCO.L_HIP]: { x: 0.44, y: 0.72 },
+      [COCO.L_KNEE]: { x: 0.58, y: 0.72 },
+      [COCO.L_ANKLE]: { x: 0.52, y: 0.92 }
+    });
 
-    // Full depth squat with hip drop
-    stepFrames(engine, makeSquatPose(90, true), 4000);
-    const valid = stepFrames(engine, makeSquatPose(170, false), 5000);
-    expect(valid.completed).toBe(1);
-    expect(valid.last.reps).toBe(1);
+    for (let i = 0; i < 3; i += 1) engine.update(stand, (t += 120));
+    let cheatTick = engine.update(shallowCheat, (t += 120));
+    for (let i = 0; i < 4; i += 1) cheatTick = engine.update(shallowCheat, (t += 120));
+    expect(cheatTick.formWarning).toContain('Hạ thấp hông');
+    for (let i = 0; i < 4; i += 1) engine.update(stand, (t += 120));
+    expect(engine.getReps()).toBe(0);
+
+    for (let i = 0; i < 4; i += 1) engine.update(deepSquat, (t += 120));
+    for (let i = 0; i < 4; i += 1) engine.update(stand, (t += 120));
+    expect(engine.getReps()).toBe(1);
   });
 
-  it('Isometric Hold (Plank): accumulates seconds while straight and pauses when posture breaks', () => {
+  it('accumulates hold seconds on plank only when aligned horizontally', () => {
     const engine = new RepCounterEngine('plank');
-    const validPlank = makeHorizontalPushupPose(170);
-    const standing = makeStandingArmWavePose(170);
+    const goodPlank = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.25, y: 0.6 },
+      [COCO.L_HIP]: { x: 0.55, y: 0.6 },
+      [COCO.L_ANKLE]: { x: 0.85, y: 0.6 }
+    });
+    const standingPose = makeCocoLandmarks({
+      [COCO.L_SHOULDER]: { x: 0.5, y: 0.2 },
+      [COCO.L_HIP]: { x: 0.5, y: 0.55 },
+      [COCO.L_ANKLE]: { x: 0.5, y: 0.9 }
+    });
 
-    engine.update(validPlank, 1000);
-    engine.update(validPlank, 1400);
-    engine.update(validPlank, 1800);
-    const held = engine.update(validPlank, 2200);
-    expect(held.trackingType).toBe('hold');
+    engine.update(goodPlank, 1000);
+    engine.update(goodPlank, 1500);
+    engine.update(goodPlank, 2000);
+    engine.update(goodPlank, 2500);
+    const held = engine.update(goodPlank, 3000);
     expect(held.phase).toBe('holding');
-    expect(held.holdSeconds).toBe(1);
+    expect(held.holdSeconds).toBe(2);
 
-    // Break form -> pauses cleanly
-    const paused = engine.update(standing, 3000);
+    const paused = engine.update(standingPose, 4000);
     expect(paused.formQuality).toBe('invalid');
-    expect(paused.holdSeconds).toBe(1);
+    expect(paused.holdSeconds).toBe(2);
   });
 });

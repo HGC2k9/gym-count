@@ -25,11 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>GYM Count sử dụng camera để nhận diện tư thế đếm reps 100% offline và chụp ảnh tiến độ tập luyện.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>GYM Count cần quyền truy cập thư viện ảnh để chọn ảnh check-in cho Kho Ảnh Tiến Độ (lưu hoàn toàn offline trên thiết bị).</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>GYM Count cần quyền lưu ảnh tiến độ tập luyện khi bạn chọn xuất ảnh về thư viện.</string>
+	<string>GYM Count sử dụng camera để nhận diện tư thế RTMPose đếm reps 100% offline và chụp ảnh tiến độ lưu riêng tư trong ứng dụng.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

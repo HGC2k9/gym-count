@@ -45,14 +45,6 @@ export interface ExerciseDefinition {
   isCustom: boolean;
 }
 
-export const WEIGHT_TAGS = [
-  'Bodyweight',
-  '+5kg',
-  '+10kg',
-  '+15kg',
-  'Dây kháng lực'
-] as const;
-
 export interface WorkoutSet {
   id: string;
   exerciseId: string;
@@ -62,7 +54,6 @@ export interface WorkoutSet {
   /** Local calendar date key YYYY-MM-DD */
   dateKey: string;
   source: 'manual' | 'ai' | 'repeat';
-  tag?: string;
 }
 
 export interface ProgressPhotoEntry {
@@ -71,7 +62,6 @@ export interface ProgressPhotoEntry {
   timestamp: number;
   fileName: string;
   mimeType: string;
-  weightKg?: number;
   note?: string;
   totalRepsThatDay: number;
   /** Inline compressed fallback for non-native Web / JSON export portability */
@@ -83,8 +73,6 @@ export interface AppSettings {
   hapticsEnabled: boolean;
   autoStartRestTimer: boolean;
   restPresetSec: 60 | 90 | 120;
-  setupDelaySec: 0 | 3 | 5 | 10;
-  volumeShortcutEnabled: boolean;
   dailyReminderEnabled: boolean;
   dailyReminderHour: number;
   dailyReminderMinute: number;

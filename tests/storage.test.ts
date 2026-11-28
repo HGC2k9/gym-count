@@ -1,144 +1,106 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { getExercisesByGroup } from '../src/client/exercises';
+import { describe, expect, it } from 'vitest';
 import {
   buildBackupJson,
   createWorkoutSet,
   evaluateNewSetPR,
+  getCurrentPrSetIds,
   getDefaultSettings,
   getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
-  getMonthlyHeatmap,
-  getTodaySets,
-  getTodayTotalReps,
   getWorkoutStreak,
   hydrateFromPreferences,
   parseBackupJson,
-  saveAims,
-  saveCustomExercises,
-  savePhotos,
   saveSets,
-  saveSettings,
   toLocalDateKey,
   type PreferencesAdapter
 } from '../src/client/storage';
-import type { ProgressPhotoEntry } from '../src/client/types';
 
-function createMemoryPrefs(): PreferencesAdapter & { store: Map<string, string> } {
-  const store = new Map<string, string>();
-  return {
-    store,
-    async get({ key }) {
-      return { value: store.get(key) ?? null };
-    },
-    async set({ key, value }) {
-      store.set(key, value);
-    }
-  };
-}
+describe('storage analytics & dynamic PR', () => {
+  it('computes dynamic single-set PR and updates immediately when the best set is deleted', () => {
+    const day = new Date(2026, 3, 10, 9, 0, 0).getTime();
+    const s1 = createWorkoutSet('pullup', 12, 'manual', day);
+    const s2 = createWorkoutSet('pullup', 20, 'ai', day + 5000);
+    const s3 = createWorkoutSet('pushup', 35, 'manual', day + 10000);
 
-describe('exercise library, aims, streak, heatmap, vault & backup', () => {
-  beforeEach(() => {
-    const map = new Map<string, string>();
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: {
-        getItem: (k: string) => map.get(k) ?? null,
-        setItem: (k: string, v: string) => map.set(k, v),
-        removeItem: (k: string) => map.delete(k)
-      }
-    });
+    const all = [s1, s2, s3];
+    expect(getExercisePR(all, 'pullup')).toBe(20);
+    expect(getCurrentPrSetIds(all)).toEqual(new Set([s2.id, s3.id]));
+
+    // Delete highest set -> PR must dynamically recalculate down to 12
+    const afterDelete = all.filter((s) => s.id !== s2.id);
+    expect(getExercisePR(afterDelete, 'pullup')).toBe(12);
+    expect(getCurrentPrSetIds(afterDelete)).toEqual(new Set([s1.id, s3.id]));
+
+    // Delete remaining pullup set -> PR resets to 0
+    const afterEmpty = afterDelete.filter((s) => s.id !== s1.id);
+    expect(getExercisePR(afterEmpty, 'pullup')).toBe(0);
+    expect(getCurrentPrSetIds(afterEmpty)).toEqual(new Set([s3.id]));
   });
 
-  it('organizes exercises across all 6 muscle groups', () => {
-    expect(getExercisesByGroup('biceps', []).length).toBeGreaterThanOrEqual(4);
-    expect(getExercisesByGroup('triceps', []).length).toBeGreaterThanOrEqual(3);
-    expect(getExercisesByGroup('shoulders', []).length).toBeGreaterThanOrEqual(4);
-    expect(getExercisesByGroup('back', []).length).toBeGreaterThanOrEqual(3);
-    expect(getExercisesByGroup('chest', []).length).toBeGreaterThanOrEqual(3);
-    expect(getExercisesByGroup('legs_core', []).length).toBeGreaterThanOrEqual(4);
+  it('evaluates single-set PR and daily volume PR', () => {
+    const day1 = new Date(2026, 3, 10, 9, 0, 0).getTime();
+    const day2 = new Date(2026, 3, 11, 9, 0, 0).getTime();
+
+    const s1 = createWorkoutSet('pullup', 12, 'manual', day1);
+    const s2 = createWorkoutSet('pullup', 14, 'manual', day1 + 1000);
+    const existing = [s1, s2];
+
+    const prSet = createWorkoutSet('pullup', 16, 'ai', day2);
+    const res1 = evaluateNewSetPR(existing, prSet);
+    expect(res1.newSetPR).toBe(true);
+    expect(res1.newDailyPR).toBe(false);
+
+    const dailySet = createWorkoutSet('pullup', 12, 'manual', day2 + 2000);
+    const res2 = evaluateNewSetPR([...existing, prSet], dailySet);
+    expect(res2.newSetPR).toBe(false);
+    expect(res2.newDailyPR).toBe(true);
   });
 
-  it('persists sets with tags, custom exercises, aims, and photos via Preferences', async () => {
-    const prefs = createMemoryPrefs();
-    const s1 = createWorkoutSet('pullup', 12, 'ai', 1_700_000_000_000, '+10kg');
-    const ex = [
-      {
-        id: 'c1',
-        name: 'Muscle-up',
-        subtitle: 'AI: pullup',
-        muscleGroup: 'back' as const,
-        posePreset: 'pullup' as const,
-        trackingType: 'reps' as const,
-        defaultAim: 20,
-        isCustom: true
-      }
-    ];
-    const photo: ProgressPhotoEntry = {
-      id: 'p1',
-      dateKey: '2026-11-27',
-      timestamp: 1_700_000_000_000,
-      fileName: 'p1.jpg',
-      mimeType: 'image/jpeg',
-      weightKg: 68.5,
-      note: 'Check-in',
-      totalRepsThatDay: 50,
-      inlineDataUrl: 'data:image/jpeg;base64,AAAA'
-    };
-    const settings = { ...getDefaultSettings(), soundEnabled: false, setupDelaySec: 5 as const };
-
-    await saveSets([s1], prefs);
-    await saveCustomExercises(ex, prefs);
-    await saveAims({ pullup: 80 }, prefs);
-    await savePhotos([photo], prefs);
-    await saveSettings(settings, prefs);
-
-    const hydrated = await hydrateFromPreferences(prefs);
-    expect(hydrated.sets[0].tag).toBe('+10kg');
-    expect(hydrated.customExercises[0].name).toBe('Muscle-up');
-    expect(getExerciseAim('pullup', hydrated.aims, hydrated.customExercises)).toBe(80);
-    expect(hydrated.photos[0].weightKg).toBe(68.5);
-    expect(hydrated.settings.setupDelaySec).toBe(5);
-  });
-
-  it('evaluates PR celebration, streak, 7-day chart, monthly heatmap, and JSON backup round-trip', () => {
-    const now = new Date(2026, 10, 27, 15, 0, 0).getTime();
-    const day1 = new Date(2026, 10, 26, 18, 0, 0).getTime();
-    const day2 = new Date(2026, 10, 25, 18, 0, 0).getTime();
-
+  it('computes workout streak and last 7 days chart points', () => {
+    const now = new Date(2026, 3, 12, 14, 0, 0).getTime();
+    const oneDay = 24 * 60 * 60 * 1000;
     const sets = [
-      createWorkoutSet('pullup', 10, 'manual', day2),
-      createWorkoutSet('pullup', 12, 'manual', day1),
-      createWorkoutSet('pullup', 15, 'ai', now)
+      createWorkoutSet('pushup', 20, 'manual', now),
+      createWorkoutSet('pushup', 30, 'manual', now - oneDay),
+      createWorkoutSet('squat', 40, 'manual', now - 2 * oneDay),
+      createWorkoutSet('squat', 25, 'manual', now - 5 * oneDay)
     ];
 
-    expect(getTodaySets(sets, now)).toHaveLength(1);
-    expect(getTodayTotalReps(sets, now)).toBe(15);
-    expect(getExercisePR(sets, 'pullup')).toBe(15);
     expect(getWorkoutStreak(sets, now)).toBe(3);
-
-    const nextPrSet = createWorkoutSet('pullup', 18, 'ai', now + 5000);
-    const prEval = evaluateNewSetPR(sets, nextPrSet);
-    expect(prEval.newSetPR).toBe(true);
-    expect(prEval.newDailyPR).toBe(true);
 
     const series = getLast7DaysSeries(sets, now);
     expect(series).toHaveLength(7);
     expect(series[6].dateKey).toBe(toLocalDateKey(now));
+    expect(series[6].label).toBe('Hôm nay');
+    expect(series[6].totalReps).toBe(20);
+  });
 
-    const heatmap = getMonthlyHeatmap(sets, now);
-    expect(heatmap.length).toBe(30); // November has 30 days
-    expect(heatmap[26].totalReps).toBe(15);
+  it('hydrates from Capacitor Preferences and round-trips clean schema v2 JSON backups', async () => {
+    const store = new Map<string, string>();
+    const fakePrefs: PreferencesAdapter = {
+      async get({ key }) {
+        return { value: store.get(key) ?? null };
+      },
+      async set({ key, value }) {
+        store.set(key, value);
+      }
+    };
 
-    const rawBackup = buildBackupJson({
-      sets,
-      customExercises: [],
-      aims: { pullup: 60 },
-      photos: [],
+    const s1 = createWorkoutSet('dip', 18, 'manual', 1775800000000);
+    await saveSets([s1], fakePrefs);
+    const hydrated = await hydrateFromPreferences(fakePrefs);
+    expect(hydrated.sets).toHaveLength(1);
+    expect(hydrated.sets[0].exerciseId).toBe('dip');
+    expect(hydrated.sets[0].reps).toBe(18);
+    expect(getExerciseAim('dip', hydrated.aims, hydrated.customExercises)).toBe(40);
+
+    const json = buildBackupJson({
+      ...hydrated,
       settings: getDefaultSettings()
     });
-    const parsed = parseBackupJson(rawBackup);
-    expect(parsed.sets).toHaveLength(3);
-    expect(parsed.aims.pullup).toBe(60);
+    const parsed = parseBackupJson(json);
+    expect(parsed.sets).toHaveLength(1);
+    expect(parsed.sets[0].reps).toBe(18);
   });
 });

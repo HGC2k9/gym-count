@@ -1,6 +1,6 @@
 {
   "name": "gym-count",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "GYM Count — 100% Offline-first AI & Manual Rep Counter for iOS",
@@ -14,14 +14,13 @@
   },
   "dependencies": {
     "@capacitor/app": "latest",
-    "@capacitor/camera": "^8.2.6",
     "@capacitor/core": "latest",
     "@capacitor/filesystem": "latest",
     "@capacitor/haptics": "latest",
     "@capacitor/ios": "latest",
     "@capacitor/local-notifications": "latest",
     "@capacitor/preferences": "latest",
-    "@mediapipe/tasks-vision": "latest"
+    "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
     "@capacitor/cli": "latest",

@@ -1,6 +1,6 @@
 import { App as CapApp } from '@capacitor/app';
 import { BUILTIN_EXERCISES, getExercisesByGroup, MUSCLE_GROUPS, resolveExercise } from './exercises';
-import { playCountdownBeep, playRepFeedback, playTapHaptic, primeFeedbackAudio } from './feedback';
+import { playRepFeedback, playTapHaptic, primeFeedbackAudio } from './feedback';
 import { ICONS } from './icons';
 import {
   cancelRestTimerNotification,
@@ -15,10 +15,12 @@ import {
   loadOtaState
 } from './ota-updater';
 import {
-  captureOrPickPhotoSrc,
+  captureVideoFrameCompressed,
   deleteVaultPhotoFile,
   loadVaultPhotoSrc,
+  pickLocalImageFile,
   restoreVaultPhotoFiles,
+  saveCompressedVaultPhoto,
   saveVaultPhoto
 } from './photo-vault';
 import {
@@ -30,6 +32,7 @@ import {
   buildBackupJson,
   createWorkoutSet,
   evaluateNewSetPR,
+  getCurrentPrSetIds,
   getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
@@ -47,16 +50,16 @@ import {
   saveSettings,
   toLocalDateKey
 } from './storage';
-import {
-  WEIGHT_TAGS,
-  type AppSettings,
-  type ExerciseDefinition,
-  type MuscleGroupId,
-  type PosePresetId,
-  type ProgressPhotoEntry,
-  type TrackingType,
-  type WorkoutSet
+import type {
+  AppSettings,
+  ExerciseDefinition,
+  MuscleGroupId,
+  PosePresetId,
+  ProgressPhotoEntry,
+  TrackingType,
+  WorkoutSet
 } from './types';
+import { GlobalWakeLock } from './wake-lock';
 
 type AppTab = 'workout' | 'stats' | 'vault' | 'settings';
 type WorkoutMode = 'manual' | 'camera';
@@ -93,38 +96,41 @@ export class GymCountApp {
   private activeTab: AppTab = 'workout';
   private workoutMode: WorkoutMode = 'manual';
   private activeGroup: MuscleGroupId = 'back';
-  private activeExerciseId: string = 'pullup';
-  private activeTag = 'Bodyweight';
+  private activeExerciseId = 'pullup';
   private pendingReps = 0;
 
   // Manual isometric hold timer state (Plank / Dead Hang)
   private manualHoldRunning = false;
   private manualHoldInterval: ReturnType<typeof setInterval> | null = null;
 
-  // AI Camera state
+  // RTMPose AI Camera state
   private cameraController: AiCameraController | null = null;
   private cameraActive = false;
   private cameraStatus: 'idle' | 'loading' | 'running' | 'error' = 'idle';
-  private cameraMessage = 'Nhấn "Bật Camera AI" để đếm reps & kiểm tra form 100% offline';
+  private cameraMessage = 'Nhấn "Bật Camera AI" để nhận diện RTMPose tức thì 100% offline';
   private lastTick: RepTickResult | null = null;
   private prevAiReps = 0;
-  private setupCountdownRemaining = 0;
-  private setupCountdownTimer: ReturnType<typeof setInterval> | null = null;
 
   // Rest Timer state
   private restEndsAtMs: number | null = null;
   private restInterval: ReturnType<typeof setInterval> | null = null;
 
-  // PR & celebration state
-  private todayPrSetIds = new Set<string>();
   private popNumberAnim = false;
+  private wakeLock = new GlobalWakeLock();
+
+  // Pull-to-refresh state
+  private ptrRefreshing = false;
 
   // Modals
   private customModalOpen = false;
   private customModalError = '';
   private aimModalOpen = false;
 
-  // Photo Vault state
+  // Private In-App Photo Vault Camera state
+  private vaultCameraOpen = false;
+  private vaultCameraFacing: 'user' | 'environment' = 'environment';
+  private vaultStream: MediaStream | null = null;
+  private vaultNoteDraft = '';
   private photoSrcCache = new Map<string, string>();
   private beforePhotoId = '';
   private afterPhotoId = '';
@@ -151,6 +157,7 @@ export class GymCountApp {
     this.activeGroup = ex.muscleGroup;
     this.syncDefaultComparePhotos();
 
+    this.wakeLock.start();
     this.render();
     this.bindGlobalShortcuts();
     void confirmOtaBoot();
@@ -203,37 +210,12 @@ export class GymCountApp {
   private bindGlobalShortcuts(): void {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (this.customModalOpen || this.aimModalOpen) {
+        if (this.customModalOpen || this.aimModalOpen || this.vaultCameraOpen) {
+          this.stopVaultCamera();
           this.customModalOpen = false;
           this.aimModalOpen = false;
           this.render();
         }
-        return;
-      }
-
-      if (!this.settings.volumeShortcutEnabled || this.activeTab !== 'workout') return;
-      if (this.customModalOpen || this.aimModalOpen) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-
-      const step = this.getActiveExercise().trackingType === 'hold' ? 5 : 1;
-      if (
-        e.key === 'AudioVolumeUp' ||
-        e.key === 'VolumeUp' ||
-        e.key === 'ArrowUp' ||
-        e.key === '+' ||
-        e.key === '='
-      ) {
-        e.preventDefault();
-        this.adjustManualReps(step);
-      } else if (
-        e.key === 'AudioVolumeDown' ||
-        e.key === 'VolumeDown' ||
-        e.key === 'ArrowDown' ||
-        e.key === '-'
-      ) {
-        e.preventDefault();
-        this.adjustManualReps(-step);
       }
     });
   }
@@ -298,6 +280,7 @@ export class GymCountApp {
   private toggleManualHold(): void {
     if (this.manualHoldRunning) {
       this.stopManualHold();
+      this.render();
       return;
     }
     void primeFeedbackAudio();
@@ -323,14 +306,10 @@ export class GymCountApp {
 
     const ex = this.getActiveExercise();
     const source: WorkoutSet['source'] = this.workoutMode === 'camera' ? 'ai' : 'manual';
-    const newSet = createWorkoutSet(ex.id, this.pendingReps, source, Date.now(), this.activeTag || undefined);
+    const newSet = createWorkoutSet(ex.id, this.pendingReps, source, Date.now());
     const prCheck = evaluateNewSetPR(this.sets, newSet);
 
     this.sets = [newSet, ...this.sets];
-    if (prCheck.newSetPR || prCheck.newDailyPR) {
-      this.todayPrSetIds.add(newSet.id);
-    }
-
     this.pendingReps = 0;
     this.prevAiReps = 0;
     this.cameraController?.resetReps();
@@ -374,7 +353,7 @@ export class GymCountApp {
     const target = this.sets.find((s) => s.id === setId);
     if (!target) return;
     const ex = resolveExercise(target.exerciseId, this.customExercises);
-    const copy = createWorkoutSet(target.exerciseId, target.reps, 'repeat', Date.now(), target.tag);
+    const copy = createWorkoutSet(target.exerciseId, target.reps, 'repeat', Date.now());
     this.sets = [copy, ...this.sets];
     void saveSets(this.sets);
     void playRepFeedback({
@@ -387,6 +366,52 @@ export class GymCountApp {
     }
     this.showToast(`Lặp lại ${copy.reps} ${ex.name}`);
     this.render();
+  }
+
+  private async triggerPullToRefresh(): Promise<void> {
+    if (this.ptrRefreshing) return;
+    this.ptrRefreshing = true;
+    this.updatePtrDom(58, true);
+
+    try {
+      const hydrated = await hydrateFromPreferences();
+      this.sets = hydrated.sets;
+      this.customExercises = hydrated.customExercises;
+      this.aims = hydrated.aims;
+      this.photos = hydrated.photos;
+      this.settings = hydrated.settings;
+      this.syncDefaultComparePhotos();
+
+      if (this.settings.otaAutoCheck && this.settings.otaBaseUrl) {
+        const res = await checkAndApplyOtaUpdate(this.settings.otaBaseUrl);
+        if (res.status === 'updated') {
+          this.showToast(`Đã tải OTA v${res.remoteVersion}`);
+        } else {
+          this.showToast('Đã làm mới dữ liệu & PR');
+        }
+      } else {
+        this.showToast('Đã làm mới dữ liệu & PR');
+      }
+    } finally {
+      this.ptrRefreshing = false;
+      this.render();
+    }
+  }
+
+  private updatePtrDom(heightPx: number, spinning: boolean): void {
+    const ptr = this.root.querySelector<HTMLElement>('#ptr-indicator');
+    const spinner = this.root.querySelector<HTMLElement>('#ptr-spinner');
+    const label = this.root.querySelector<HTMLElement>('#ptr-label');
+    if (!ptr || !spinner || !label) return;
+    ptr.style.height = `${heightPx}px`;
+    ptr.classList.toggle('ptr-indicator--dragging', !spinning && heightPx > 0);
+    spinner.classList.toggle('ptr-spinner--spinning', spinning);
+    if (!spinning) {
+      spinner.style.transform = `rotate(${Math.round(heightPx * 4)}deg)`;
+      label.textContent = heightPx >= 58 ? 'Thả để làm mới...' : 'Kéo xuống để làm mới';
+    } else {
+      label.textContent = 'Đang đồng bộ...';
+    }
   }
 
   private getRestRemainingSec(): number {
@@ -465,16 +490,6 @@ export class GymCountApp {
     this.prevAiReps = 0;
     this.pendingReps = 0;
     this.cameraController.resetReps();
-
-    // Setup Delay countdown
-    if (this.setupCountdownTimer) clearInterval(this.setupCountdownTimer);
-    if (this.settings.setupDelaySec > 0) {
-      this.setupCountdownRemaining = this.settings.setupDelaySec;
-      this.cameraController.setCountingEnabled(false);
-    } else {
-      this.setupCountdownRemaining = 0;
-      this.cameraController.setCountingEnabled(true);
-    }
     this.updateCameraHud();
 
     await this.cameraController.start(this.videoEl, this.canvasEl, {
@@ -482,21 +497,6 @@ export class GymCountApp {
         this.cameraStatus = status === 'error' ? 'error' : status;
         if (status === 'error') {
           this.cameraActive = false;
-          this.clearSetupCountdown();
-        } else if (status === 'running' && this.setupCountdownRemaining > 0) {
-          void playCountdownBeep(this.settings.soundEnabled, false);
-          this.setupCountdownTimer = setInterval(() => {
-            this.setupCountdownRemaining -= 1;
-            if (this.setupCountdownRemaining <= 0) {
-              this.clearSetupCountdown();
-              this.cameraController?.setCountingEnabled(true);
-              void playCountdownBeep(this.settings.soundEnabled, true);
-              this.showToast('Bắt đầu đếm!');
-            } else {
-              void playCountdownBeep(this.settings.soundEnabled, false);
-            }
-            this.updateCameraHud();
-          }, 1000);
         }
         this.cameraMessage = message ?? '';
         this.updateCameraHud();
@@ -530,16 +530,7 @@ export class GymCountApp {
     });
   }
 
-  private clearSetupCountdown(): void {
-    this.setupCountdownRemaining = 0;
-    if (this.setupCountdownTimer) {
-      clearInterval(this.setupCountdownTimer);
-      this.setupCountdownTimer = null;
-    }
-  }
-
   private stopCamera(): void {
-    this.clearSetupCountdown();
     this.cameraActive = false;
     this.cameraStatus = 'idle';
     this.cameraController?.stop(this.videoEl, this.canvasEl);
@@ -612,8 +603,6 @@ export class GymCountApp {
   private updateCameraHud(): void {
     const placeholder = this.root.querySelector<HTMLElement>('#camera-placeholder');
     const placeholderMsg = this.root.querySelector<HTMLElement>('#camera-placeholder-msg');
-    const countdownOverlay = this.root.querySelector<HTMLElement>('#camera-countdown-overlay');
-    const countdownNum = this.root.querySelector<HTMLElement>('#camera-countdown-num');
     const toggleBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-camera');
     const repVal = this.root.querySelector<HTMLElement>('#hud-rep-val');
     const statusBadge = this.root.querySelector<HTMLElement>('#hud-status-badge');
@@ -627,11 +616,6 @@ export class GymCountApp {
     if (placeholderMsg) {
       placeholderMsg.textContent = this.cameraMessage;
     }
-    if (countdownOverlay && countdownNum) {
-      const showCountdown = this.cameraStatus === 'running' && this.setupCountdownRemaining > 0;
-      countdownOverlay.classList.toggle('hidden', !showCountdown);
-      countdownNum.textContent = String(this.setupCountdownRemaining);
-    }
     if (toggleBtn) {
       toggleBtn.textContent = this.cameraActive ? 'Tạm dừng AI' : 'Bật Camera AI';
     }
@@ -642,7 +626,7 @@ export class GymCountApp {
     }
     if (statusBadge) {
       const tick = this.lastTick;
-      statusBadge.textContent = tick?.formWarning ?? tick?.statusText ?? 'AI Offline • Pose Lite';
+      statusBadge.textContent = tick?.formWarning ?? tick?.statusText ?? 'RTMPose AI Offline';
       statusBadge.classList.toggle('hud-badge--invalid', tick?.formQuality === 'invalid');
       statusBadge.classList.toggle('hud-badge--good', tick?.formQuality === 'good');
     }
@@ -704,35 +688,104 @@ export class GymCountApp {
     }
   }
 
-  private async handleAddPhoto(mode: 'camera' | 'gallery'): Promise<void> {
-    if (this.vaultBusy) return;
-    this.vaultBusy = true;
+  private async openVaultCamera(): Promise<void> {
+    this.vaultNoteDraft = this.root.querySelector<HTMLInputElement>('#vault-note-input')?.value ?? '';
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.showToast('Trình duyệt không hỗ trợ camera trực tiếp');
+      return;
+    }
+    this.vaultCameraOpen = true;
     this.render();
+    await this.startVaultCameraStream();
+  }
+
+  private async startVaultCameraStream(): Promise<void> {
+    this.stopVaultStreamOnly();
     try {
-      const src = await captureOrPickPhotoSrc(mode);
-      if (!src) {
-        this.vaultBusy = false;
-        this.render();
-        return;
-      }
-      const weightInput = this.root.querySelector<HTMLInputElement>('#vault-weight-input');
-      const noteInput = this.root.querySelector<HTMLInputElement>('#vault-note-input');
-      const weightVal = weightInput?.value ? Number.parseFloat(weightInput.value) : undefined;
-      const noteVal = noteInput?.value ?? '';
-      const todayReps = getTodayTotalReps(this.sets);
-
-      const entry = await saveVaultPhoto({
-        sourceSrc: src,
-        weightKg: Number.isFinite(weightVal) ? weightVal : undefined,
-        note: noteVal,
-        totalRepsThatDay: todayReps
+      this.vaultStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: this.vaultCameraFacing,
+          width: { ideal: 1080 },
+          height: { ideal: 1440 }
+        },
+        audio: false
       });
+      const vid = this.root.querySelector<HTMLVideoElement>('#vault-live-video');
+      if (vid && this.vaultStream) {
+        vid.srcObject = this.vaultStream;
+        vid.setAttribute('playsinline', 'true');
+        vid.muted = true;
+        await vid.play();
+      }
+    } catch {
+      this.stopVaultCamera();
+      this.showToast('Không thể mở camera — kiểm tra quyền Camera');
+      this.render();
+    }
+  }
 
+  private stopVaultStreamOnly(): void {
+    if (this.vaultStream) {
+      for (const track of this.vaultStream.getTracks()) track.stop();
+      this.vaultStream = null;
+    }
+  }
+
+  private stopVaultCamera(): void {
+    this.stopVaultStreamOnly();
+    this.vaultCameraOpen = false;
+  }
+
+  private async captureVaultCameraPhoto(): Promise<void> {
+    const vid = this.root.querySelector<HTMLVideoElement>('#vault-live-video');
+    if (!vid || this.vaultBusy) return;
+    this.vaultBusy = true;
+    try {
+      const compressed = captureVideoFrameCompressed(vid, this.vaultCameraFacing === 'user');
+      const entry = await saveCompressedVaultPhoto({
+        compressed,
+        note: this.vaultNoteDraft,
+        totalRepsThatDay: getTodayTotalReps(this.sets)
+      });
       this.photos = [entry, ...this.photos];
       if (entry.inlineDataUrl) this.photoSrcCache.set(entry.id, entry.inlineDataUrl);
       this.syncDefaultComparePhotos();
       await savePhotos(this.photos);
-      this.showToast('Đã lưu ảnh tiến độ offline');
+      this.vaultNoteDraft = '';
+      this.stopVaultCamera();
+      void playRepFeedback({
+        sound: this.settings.soundEnabled,
+        haptics: this.settings.hapticsEnabled,
+        kind: 'save'
+      });
+      this.showToast('Đã lưu ảnh riêng tư trong app');
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : 'Không thể chụp ảnh');
+    } finally {
+      this.vaultBusy = false;
+      this.render();
+    }
+  }
+
+  private async handleImportVaultFile(): Promise<void> {
+    if (this.vaultBusy) return;
+    this.vaultNoteDraft = this.root.querySelector<HTMLInputElement>('#vault-note-input')?.value ?? '';
+    const src = await pickLocalImageFile();
+    if (!src) return;
+    this.vaultBusy = true;
+    this.render();
+    try {
+      const entry = await saveVaultPhoto({
+        sourceSrc: src,
+        note: this.vaultNoteDraft,
+        totalRepsThatDay: getTodayTotalReps(this.sets)
+      });
+      this.photos = [entry, ...this.photos];
+      if (entry.inlineDataUrl) this.photoSrcCache.set(entry.id, entry.inlineDataUrl);
+      this.syncDefaultComparePhotos();
+      await savePhotos(this.photos);
+      this.vaultNoteDraft = '';
+      this.showToast('Đã lưu ảnh nội bộ trong app');
     } catch (err) {
       this.showToast(err instanceof Error ? err.message : 'Không thể lưu ảnh');
     } finally {
@@ -811,11 +864,11 @@ export class GymCountApp {
       <header class="app-header">
         <div class="brand-wrap">
           <div class="brand-mark">
-            <img src="./icon-192.png" alt="Logo GYM Count" width="38" height="38" />
+            <img src="./icon-192.png" alt="Logo GYM Count" width="36" height="36" />
           </div>
-          <div>
+          <div class="brand-text">
             <h1 class="brand-title">GYM Count</h1>
-            <p class="brand-sub">Offline AI &bull; v${esc(getAppVersion())}</p>
+            <p class="brand-sub">RTMPose Offline &bull; v${esc(getAppVersion())}</p>
           </div>
         </div>
         <div class="header-pills">
@@ -824,6 +877,10 @@ export class GymCountApp {
           <span class="stat-pill stat-pill--accent tabular" aria-label="Kỷ lục">PR ${pr}</span>
         </div>
       </header>
+      <div class="ptr-indicator" id="ptr-indicator" aria-hidden="true">
+        <span class="ptr-spinner" id="ptr-spinner"></span>
+        <span id="ptr-label">Kéo xuống để làm mới</span>
+      </div>
     `;
   }
 
@@ -837,6 +894,7 @@ export class GymCountApp {
     const ringCirc = 2 * Math.PI * ringRadius;
     const ringOffset = ringCirc * (1 - aimPct / 100);
     const prEx = getExercisePR(this.sets, activeEx.id);
+    const currentPrIds = getCurrentPrSetIds(this.sets);
     const todaySets = getTodaySets(this.sets);
     const poseCfg =
       activeEx.posePreset !== 'manual' ? EXERCISE_POSE_CONFIGS[activeEx.posePreset] : null;
@@ -845,7 +903,7 @@ export class GymCountApp {
     const unitLabel = isHold ? 'giây' : 'reps';
 
     return `
-      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+      <div class="tab-enter">
         <!-- 6 Muscle Groups + Filtered Exercises -->
         <section class="strip-stack" aria-label="Nhóm cơ và bài tập">
           <div class="exercise-strip" role="tablist" aria-label="6 nhóm cơ chính">
@@ -901,8 +959,8 @@ export class GymCountApp {
                 stroke-dashoffset="${ringOffset.toFixed(1)}"
               />
             </svg>
-            <div>
-              <div style="font-weight:800;font-size:0.95rem" class="tabular">
+            <div class="aim-info">
+              <div style="font-weight:800;font-size:0.92rem" class="tabular">
                 Aim: ${todayTotalEx} / ${aim} ${unitLabel} (${aimPct}%)
               </div>
               <div class="muted-text tabular">
@@ -947,22 +1005,7 @@ export class GymCountApp {
             <div id="manual-rep-value" class="counter-number tabular" aria-live="polite">
               ${isHold ? formatClockMMSS(this.pendingReps) : this.pendingReps}
             </div>
-            <div class="counter-sub tabular">Kỷ lục: <strong>${prEx}${isHold ? 's' : ''}</strong>/hiệp &bull; Phím âm lượng +/- hỗ trợ</div>
-          </div>
-
-          <!-- Weight / Difficulty Tag Chips -->
-          <div class="exercise-strip" role="group" aria-label="Mức tạ hoặc độ khó">
-            ${WEIGHT_TAGS.map(
-              (tag) => `
-              <button
-                type="button"
-                class="tag-chip ${this.activeTag === tag ? 'tag-chip--active' : ''}"
-                data-weight-tag="${esc(tag)}"
-              >
-                ${esc(tag)}
-              </button>
-            `
-            ).join('')}
+            <div class="counter-sub tabular">Kỷ lục cá nhân (PR): <strong id="manual-pr-val">${prEx}${isHold ? 's' : ''}</strong>/hiệp</div>
           </div>
 
           ${
@@ -994,30 +1037,16 @@ export class GymCountApp {
           </button>
         </section>
 
-        <!-- AI Camera Panel -->
-        <section class="card ${this.workoutMode === 'camera' ? '' : 'hidden'}" aria-label="AI Camera đếm reps">
+        <!-- RTMPose Instant AI Camera Panel (Zero Delay) -->
+        <section class="card ${this.workoutMode === 'camera' ? '' : 'hidden'}" aria-label="AI Camera RTMPose đếm reps">
           <div class="section-header">
-            <h2 class="section-title">${esc(activeEx.name)} &mdash; AI Pose Anti-Cheat</h2>
-            <div style="display:flex;gap:6px">
-              ${([0, 3, 5, 10] as const)
-                .map(
-                  (d) => `
-                <button
-                  type="button"
-                  class="tag-chip tabular ${this.settings.setupDelaySec === d ? 'tag-chip--active' : ''}"
-                  data-delay-sec="${d}"
-                >
-                  ${d === 0 ? 'Ngay' : `${d}s`}
-                </button>
-              `
-                )
-                .join('')}
-            </div>
+            <h2 class="section-title">${esc(activeEx.name)} &mdash; RTMPose AI</h2>
+            <span class="muted-text">Quét tức thì 0s</span>
           </div>
 
           <div class="camera-stage" id="camera-stage-host">
             <div class="camera-hud-top">
-              <div class="hud-badge" id="hud-status-badge">${esc(this.lastTick?.statusText ?? 'AI Offline • Pose Lite')}</div>
+              <div class="hud-badge" id="hud-status-badge">${esc(this.lastTick?.statusText ?? 'RTMPose AI Offline')}</div>
               <div class="hud-rep-box">
                 <div class="hud-rep-val tabular" id="hud-rep-val">${isHold ? formatClockMMSS(this.pendingReps) : this.pendingReps}</div>
                 <div class="hud-rep-lbl">${isHold ? 'GIÂY' : 'REPS'}</div>
@@ -1030,10 +1059,6 @@ export class GymCountApp {
               </div>
               <div class="rom-track"><div class="rom-fill" id="hud-rom-fill"></div></div>
               <div class="muted-text">${esc(poseCfg?.hint ?? 'Giữ toàn thân trong khung hình')}</div>
-            </div>
-            <div class="camera-countdown-overlay hidden" id="camera-countdown-overlay">
-              <div class="countdown-big tabular" id="camera-countdown-num">3</div>
-              <div style="font-weight:800">Chuẩn bị vào vị trí...</div>
             </div>
             <div class="camera-placeholder ${this.cameraStatus === 'running' ? 'hidden' : ''}" id="camera-placeholder">
               ${ICONS.camera}
@@ -1109,8 +1134,8 @@ export class GymCountApp {
                     .map((s) => {
                       const ex = resolveExercise(s.exerciseId, this.customExercises);
                       const srcLabel =
-                        s.source === 'ai' ? 'AI Camera' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
-                      const isPr = this.todayPrSetIds.has(s.id);
+                        s.source === 'ai' ? 'RTMPose' : s.source === 'repeat' ? 'Lặp lại' : 'Thủ công';
+                      const isPr = currentPrIds.has(s.id);
                       const u = ex.trackingType === 'hold' ? 's' : ' reps';
                       return `
                         <div class="swipe-row" data-set-id="${esc(s.id)}">
@@ -1123,8 +1148,7 @@ export class GymCountApp {
                               <span class="set-title">${esc(ex.name)}</span>
                               <span class="set-time tabular">
                                 ${formatTimeHHMM(s.timestamp)} &bull; ${srcLabel}
-                                ${s.tag ? `<span class="tag-inline">${esc(s.tag)}</span>` : ''}
-                                ${isPr ? '<span class="pr-badge">Kỷ lục mới!</span>' : ''}
+                                ${isPr ? '<span class="pr-badge">Kỷ lục PR</span>' : ''}
                               </span>
                             </div>
                             <div class="set-right">
@@ -1165,7 +1189,7 @@ export class GymCountApp {
     const maxBarH = 92;
 
     return `
-      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
+      <div class="tab-enter">
         <div class="kpi-grid">
           <div class="kpi-card">
             <span class="kpi-val tabular" style="color:var(--color-primary)">${todayTotal}</span>
@@ -1173,7 +1197,7 @@ export class GymCountApp {
           </div>
           <div class="kpi-card">
             <span class="kpi-val tabular" style="color:#FDBA74">${streak} ngày</span>
-            <span class="kpi-lbl">Chuỗi tập liên tiếp</span>
+            <span class="kpi-lbl">Chuỗi liên tiếp</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-val tabular" style="color:#4ADE80">${activePr}</span>
@@ -1213,7 +1237,6 @@ export class GymCountApp {
           }
         </section>
 
-        <!-- Monthly Heatmap -->
         <section class="card" aria-label="Lịch nhiệt cường độ tháng này">
           <div class="section-header">
             <h2 class="section-title">${ICONS.flame} Lịch nhiệt tháng này</h2>
@@ -1237,7 +1260,6 @@ export class GymCountApp {
           </div>
         </section>
 
-        <!-- PR Board -->
         <section class="card" aria-label="Bảng kỷ lục cá nhân">
           <div class="section-header">
             <h2 class="section-title">${ICONS.trophy} Kỷ lục cá nhân &amp; Aim</h2>
@@ -1263,7 +1285,6 @@ export class GymCountApp {
           </div>
         </section>
 
-        <!-- Backup Export / Import -->
         <section class="card" aria-label="Sao lưu và khôi phục dữ liệu">
           <h2 class="section-title">Sao lưu dữ liệu Offline (.json)</h2>
           <p class="muted-text" style="margin:0">Xuất toàn bộ lịch sử tập, Aim và Kho ảnh để không mất dữ liệu khi cài lại app.</p>
@@ -1290,32 +1311,30 @@ export class GymCountApp {
     const afterSrc = afterPhoto ? this.photoSrcCache.get(afterPhoto.id) ?? '' : '';
 
     return `
-      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
-        <section class="card" aria-label="Check-in ảnh tiến độ hôm nay">
+      <div class="tab-enter">
+        <section class="card" aria-label="Check-in ảnh tiến độ riêng tư">
           <div class="section-header">
-            <h2 class="section-title">${ICONS.vault} Kho Ảnh Tiến Độ (100% Offline)</h2>
+            <h2 class="section-title">${ICONS.vault} Kho Ảnh Riêng Tư (Chỉ lưu trong App)</h2>
             <span class="muted-text tabular">${this.photos.length} ảnh</span>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 2fr;gap:10px">
-            <label style="display:flex;flex-direction:column;gap:4px">
-              <span class="setting-desc">Cân nặng (kg)</span>
-              <input type="number" step="0.1" min="20" max="300" class="input-field" id="vault-weight-input" placeholder="68.5" />
-            </label>
-            <label style="display:flex;flex-direction:column;gap:4px">
-              <span class="setting-desc">Ghi chú hôm nay</span>
-              <input type="text" maxlength="60" class="input-field" id="vault-note-input" placeholder="Pump ngực, siết cơ..." />
-            </label>
-          </div>
+          <p class="muted-text" style="margin:0">
+            Ảnh chụp được nén và lưu nội bộ riêng tư (<code>Directory.Data</code>), tuyệt đối không lưu vào Album Ảnh của iPhone.
+          </p>
+
+          <label style="display:flex;flex-direction:column;gap:4px">
+            <span class="setting-desc">Ghi chú buổi tập hôm nay</span>
+            <input type="text" maxlength="60" class="input-field" id="vault-note-input" value="${esc(this.vaultNoteDraft)}" placeholder="Ví dụ: Pump lưng, nét vai..." />
+          </label>
 
           <div class="camera-actions-row">
             <button type="button" class="btn-primary-cta" id="btn-vault-camera" ${this.vaultBusy ? 'disabled' : ''}>
               ${ICONS.camera}
-              <span>Chụp ảnh</span>
+              <span>Chụp trực tiếp</span>
             </button>
-            <button type="button" class="btn-secondary" id="btn-vault-gallery" ${this.vaultBusy ? 'disabled' : ''}>
-              ${ICONS.vault}
-              <span>Thư viện</span>
+            <button type="button" class="btn-secondary" id="btn-vault-import" ${this.vaultBusy ? 'disabled' : ''}>
+              ${ICONS.upload}
+              <span>Nhập tệp ảnh</span>
             </button>
           </div>
         </section>
@@ -1328,25 +1347,25 @@ export class GymCountApp {
                   <span class="muted-text tabular">${this.compareSplitPct}%</span>
                 </div>
 
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-                  <label style="display:flex;flex-direction:column;gap:4px">
+                <div class="camera-actions-row">
+                  <label style="display:flex;flex-direction:column;gap:4px;min-width:0">
                     <span class="setting-desc">Ngày Trước</span>
                     <select class="input-field" id="select-before-photo">
                       ${this.photos
                         .map(
                           (p) =>
-                            `<option value="${esc(p.id)}" ${p.id === beforePhoto.id ? 'selected' : ''}>${esc(p.dateKey)}${p.weightKg ? ` (${p.weightKg}kg)` : ''}</option>`
+                            `<option value="${esc(p.id)}" ${p.id === beforePhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
                         )
                         .join('')}
                     </select>
                   </label>
-                  <label style="display:flex;flex-direction:column;gap:4px">
+                  <label style="display:flex;flex-direction:column;gap:4px;min-width:0">
                     <span class="setting-desc">Ngày Sau</span>
                     <select class="input-field" id="select-after-photo">
                       ${this.photos
                         .map(
                           (p) =>
-                            `<option value="${esc(p.id)}" ${p.id === afterPhoto.id ? 'selected' : ''}>${esc(p.dateKey)}${p.weightKg ? ` (${p.weightKg}kg)` : ''}</option>`
+                            `<option value="${esc(p.id)}" ${p.id === afterPhoto.id ? 'selected' : ''}>${esc(p.dateKey)}</option>`
                         )
                         .join('')}
                     </select>
@@ -1375,7 +1394,7 @@ export class GymCountApp {
           <h2 class="section-title">Dòng thời gian check-in</h2>
           ${
             this.photos.length === 0
-              ? '<p class="muted-text" style="margin:0">Chưa có ảnh check-in nào. Chụp 1 tấm sau buổi tập để theo dõi hình thể offline!</p>'
+              ? '<p class="muted-text" style="margin:0">Chưa có ảnh check-in nào. Chụp trực tiếp ngay trong app để lưu riêng tư!</p>'
               : `<div class="photo-grid">
                   ${this.photos
                     .map((p) => {
@@ -1385,14 +1404,12 @@ export class GymCountApp {
                           <img class="photo-thumb" data-photo-id="${esc(p.id)}" src="${esc(cached)}" alt="Ảnh tiến độ ${esc(p.dateKey)}" />
                           <div class="photo-meta">
                             <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
-                              <strong class="tabular" style="font-size:0.86rem">${esc(p.dateKey)}</strong>
+                              <strong class="tabular" style="font-size:0.84rem">${esc(p.dateKey)}</strong>
                               <button type="button" class="icon-action-btn icon-action-btn--danger" data-delete-photo="${esc(p.id)}" aria-label="Xóa ảnh ${esc(p.dateKey)}" style="min-width:36px;min-height:36px">
                                 ${ICONS.trash}
                               </button>
                             </div>
-                            <div class="muted-text tabular">
-                              ${p.weightKg ? `${p.weightKg}kg &bull; ` : ''}${p.totalRepsThatDay} reps
-                            </div>
+                            <div class="muted-text tabular">${p.totalRepsThatDay} reps</div>
                             ${p.note ? `<div class="muted-text" style="font-size:0.78rem">${esc(p.note)}</div>` : ''}
                           </div>
                         </article>
@@ -1412,9 +1429,9 @@ export class GymCountApp {
     const timeVal = `${String(this.settings.dailyReminderHour).padStart(2, '0')}:${String(this.settings.dailyReminderMinute).padStart(2, '0')}`;
 
     return `
-      <div class="tab-enter" style="display:flex;flex-direction:column;gap:14px">
-        <section class="card" aria-label="Cài đặt phản hồi và điều khiển">
-          <h2 class="section-title">Âm thanh, Haptic &amp; Phím tắt</h2>
+      <div class="tab-enter">
+        <section class="card" aria-label="Cài đặt phản hồi và màn hình">
+          <h2 class="section-title">Âm thanh, Haptic &amp; Màn hình</h2>
 
           <div class="setting-row">
             <div class="setting-info">
@@ -1429,7 +1446,7 @@ export class GymCountApp {
           <div class="setting-row">
             <div class="setting-info">
               <span class="setting-title">Rung Haptic Feedback</span>
-              <span class="setting-desc">Rung đồng bộ khi đếm rep, đạt PR và vuốt</span>
+              <span class="setting-desc">Rung đồng bộ khi đếm rep, đạt PR và kéo làm mới</span>
             </div>
             <button type="button" role="switch" aria-checked="${this.settings.hapticsEnabled}" aria-label="Bật tắt rung haptic" class="switch" data-toggle="hapticsEnabled">
               <span class="switch-knob"></span>
@@ -1448,12 +1465,10 @@ export class GymCountApp {
 
           <div class="setting-row">
             <div class="setting-info">
-              <span class="setting-title">Phím tắt tăng/giảm âm lượng (+/-)</span>
-              <span class="setting-desc">Nhấn phím âm lượng/remote Bluetooth để đếm không cần nhìn</span>
+              <span class="setting-title">Giữ màn hình luôn sáng toàn cục</span>
+              <span class="setting-desc">Đang bật (Always-On Wake Lock khi mở app)</span>
             </div>
-            <button type="button" role="switch" aria-checked="${this.settings.volumeShortcutEnabled}" aria-label="Bật tắt phím âm lượng" class="switch" data-toggle="volumeShortcutEnabled">
-              <span class="switch-knob"></span>
-            </button>
+            <span class="pr-badge">Active</span>
           </div>
         </section>
 
@@ -1509,6 +1524,40 @@ export class GymCountApp {
   }
 
   private renderModals(): string {
+    if (this.vaultCameraOpen) {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vault-cam-title">
+          <div class="modal-sheet">
+            <div class="section-header">
+              <h2 class="section-title" id="vault-cam-title">${ICONS.camera} Chụp riêng tư (Lưu nội bộ)</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Đóng camera">${ICONS.close}</button>
+            </div>
+
+            <div class="camera-stage" style="max-height:380px">
+              <video
+                id="vault-live-video"
+                class="camera-video ${this.vaultCameraFacing === 'environment' ? 'camera-video--rear' : ''}"
+                playsinline
+                autoplay
+                muted
+              ></video>
+            </div>
+
+            <div class="vault-shutter-bar">
+              <button type="button" class="btn-secondary" id="btn-vault-flip-cam">
+                ${ICONS.flip}
+                <span>Đổi cam</span>
+              </button>
+              <button type="button" class="btn-shutter" id="btn-vault-shutter" aria-label="Chụp ảnh lưu riêng tư">
+                ${ICONS.camera}
+              </button>
+              <button type="button" class="btn-secondary" id="btn-close-modals-alt">Hủy</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     if (this.customModalOpen) {
       return `
         <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="custom-modal-title">
@@ -1541,7 +1590,7 @@ export class GymCountApp {
             </label>
 
             <label style="display:flex;flex-direction:column;gap:6px">
-              <span class="setting-title">AI Camera nhận diện</span>
+              <span class="setting-title">RTMPose AI nhận diện</span>
               <select class="input-field" id="custom-preset-select">
                 <option value="manual">Chỉ đếm thủ công</option>
                 <option value="pullup">Nhóm Kéo xà (Lưng)</option>
@@ -1620,6 +1669,74 @@ export class GymCountApp {
       host.prepend(this.canvasEl);
       host.prepend(this.videoEl);
     }
+  }
+
+  private bindPullToRefresh(): void {
+    const shell = this.root.querySelector<HTMLElement>('.app-shell');
+    if (!shell) return;
+
+    let startY = 0;
+    let startX = 0;
+    let active = false;
+    let hapticFired = false;
+    let pullDist = 0;
+
+    shell.addEventListener(
+      'touchstart',
+      (e) => {
+        if (this.ptrRefreshing || this.customModalOpen || this.aimModalOpen || this.vaultCameraOpen) return;
+        if (window.scrollY > 2) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.exercise-strip, .ba-viewport, .swipe-front')) return;
+        if (e.touches.length !== 1) return;
+        startY = e.touches[0].clientY;
+        startX = e.touches[0].clientX;
+        pullDist = 0;
+        hapticFired = false;
+        active = true;
+      },
+      { passive: true }
+    );
+
+    shell.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!active || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - startY;
+        const dx = Math.abs(e.touches[0].clientX - startX);
+        if (dy <= 0 || dx > dy) {
+          if (pullDist > 0) this.updatePtrDom(0, false);
+          active = false;
+          return;
+        }
+        if (window.scrollY > 2) {
+          active = false;
+          this.updatePtrDom(0, false);
+          return;
+        }
+        pullDist = Math.min(92, dy * 0.45);
+        this.updatePtrDom(pullDist, false);
+        if (pullDist >= 58 && !hapticFired) {
+          hapticFired = true;
+          void playTapHaptic(this.settings.hapticsEnabled);
+        }
+      },
+      { passive: true }
+    );
+
+    const endPull = () => {
+      if (!active) return;
+      active = false;
+      if (pullDist >= 58) {
+        void this.triggerPullToRefresh();
+      } else {
+        this.updatePtrDom(0, false);
+      }
+      pullDist = 0;
+    };
+
+    shell.addEventListener('touchend', endPull, { passive: true });
+    shell.addEventListener('touchcancel', endPull, { passive: true });
   }
 
   private bindSwipeRows(): void {
@@ -1727,6 +1844,7 @@ export class GymCountApp {
       btn.addEventListener('click', () => {
         const nextTab = btn.dataset.tab as AppTab;
         if (nextTab !== 'workout' && this.cameraActive) this.stopCamera();
+        if (nextTab !== 'vault' && this.vaultCameraOpen) this.stopVaultCamera();
         this.activeTab = nextTab;
         this.render();
       });
@@ -1742,15 +1860,6 @@ export class GymCountApp {
     this.root.querySelectorAll<HTMLButtonElement>('[data-exercise-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.dataset.exerciseId) this.switchExercise(btn.dataset.exerciseId);
-      });
-    });
-
-    this.root.querySelectorAll<HTMLButtonElement>('[data-weight-tag]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tag = btn.dataset.weightTag ?? '';
-        this.activeTag = this.activeTag === tag ? '' : tag;
-        void playTapHaptic(this.settings.hapticsEnabled);
-        this.render();
       });
     });
 
@@ -1771,15 +1880,6 @@ export class GymCountApp {
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="save-set"]').forEach((btn) => {
       btn.addEventListener('click', () => this.saveCurrentSet());
-    });
-
-    this.root.querySelectorAll<HTMLButtonElement>('[data-delay-sec]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const delay = Number.parseInt(btn.dataset.delaySec ?? '3', 10) as 0 | 3 | 5 | 10;
-        this.settings = { ...this.settings, setupDelaySec: delay };
-        void saveSettings(this.settings);
-        this.render();
-      });
     });
 
     this.root.querySelector('#btn-toggle-camera')?.addEventListener('click', () => {
@@ -1845,18 +1945,16 @@ export class GymCountApp {
       this.root.querySelector<HTMLInputElement>('#aim-value-input')?.focus();
     });
 
-    this.root.querySelector('#btn-close-modals')?.addEventListener('click', () => {
+    const closeModals = () => {
+      this.stopVaultCamera();
       this.customModalOpen = false;
       this.aimModalOpen = false;
       this.render();
-    });
-
+    };
+    this.root.querySelector('#btn-close-modals')?.addEventListener('click', closeModals);
+    this.root.querySelector('#btn-close-modals-alt')?.addEventListener('click', closeModals);
     this.root.querySelector('#modal-backdrop')?.addEventListener('click', (e) => {
-      if (e.target === e.currentTarget) {
-        this.customModalOpen = false;
-        this.aimModalOpen = false;
-        this.render();
-      }
+      if (e.target === e.currentTarget) closeModals();
     });
 
     this.root.querySelector('#custom-exercise-form')?.addEventListener('submit', (e) => {
@@ -1929,12 +2027,21 @@ export class GymCountApp {
       if (file) this.importBackupFile(file);
     });
 
-    // Photo Vault
+    // Private Photo Vault
     this.root.querySelector('#btn-vault-camera')?.addEventListener('click', () => {
-      void this.handleAddPhoto('camera');
+      void this.openVaultCamera();
     });
-    this.root.querySelector('#btn-vault-gallery')?.addEventListener('click', () => {
-      void this.handleAddPhoto('gallery');
+    this.root.querySelector('#btn-vault-import')?.addEventListener('click', () => {
+      void this.handleImportVaultFile();
+    });
+    this.root.querySelector('#btn-vault-flip-cam')?.addEventListener('click', () => {
+      this.vaultCameraFacing = this.vaultCameraFacing === 'environment' ? 'user' : 'environment';
+      const vid = this.root.querySelector<HTMLVideoElement>('#vault-live-video');
+      vid?.classList.toggle('camera-video--rear', this.vaultCameraFacing === 'environment');
+      void this.startVaultCameraStream();
+    });
+    this.root.querySelector('#btn-vault-shutter')?.addEventListener('click', () => {
+      void this.captureVaultCameraPhoto();
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-delete-photo]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1955,12 +2062,7 @@ export class GymCountApp {
       btn.addEventListener('click', () => {
         const key = btn.dataset.toggle as keyof Pick<
           AppSettings,
-          | 'soundEnabled'
-          | 'hapticsEnabled'
-          | 'autoStartRestTimer'
-          | 'volumeShortcutEnabled'
-          | 'dailyReminderEnabled'
-          | 'otaAutoCheck'
+          'soundEnabled' | 'hapticsEnabled' | 'autoStartRestTimer' | 'dailyReminderEnabled' | 'otaAutoCheck'
         >;
         this.settings = { ...this.settings, [key]: !this.settings[key] };
         void saveSettings(this.settings);
@@ -2003,6 +2105,7 @@ export class GymCountApp {
       this.render();
     });
 
+    this.bindPullToRefresh();
     this.bindSwipeRows();
     this.bindBeforeAfterSlider();
   }
