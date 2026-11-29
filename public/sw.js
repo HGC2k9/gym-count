@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gym-count-offline-v2.4.0';
+const CACHE_NAME = 'gym-count-offline-v2.4.1';
 const CORE_SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './pop_ding.wav'];
 
 self.addEventListener('install', (event) => {
