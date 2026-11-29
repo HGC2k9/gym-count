@@ -1,5 +1,16 @@
 import { App as CapApp } from '@capacitor/app';
-import { BUILTIN_EXERCISES, getExercisesByGroup, MUSCLE_GROUPS, resolveExercise } from './exercises';
+import {
+  type DemoViewPreset,
+  ExerciseDemoPlayer,
+  getExerciseDemoConfig
+} from './exercise-demo';
+import {
+  BUILTIN_EXERCISES,
+  BUILTIN_TEMPLATES,
+  getExercisesByGroup,
+  MUSCLE_GROUPS,
+  resolveExercise
+} from './exercises';
 import { playRepFeedback, playTapHaptic, primeFeedbackAudio } from './feedback';
 import { getWeekdayLabels, GROUP_LABELS, t, type UiKey } from './i18n';
 import { ICONS } from './icons';
@@ -25,20 +36,17 @@ import {
   saveVaultPhoto
 } from './photo-vault';
 import {
-  AiCameraController,
-  EXERCISE_POSE_CONFIGS,
-  type RepTickResult
-} from './pose-counter';
-import {
   buildBackupJson,
   clearAllAppData,
   createWorkoutSet,
   evaluateNewSetPR,
   getCurrentPrSetIds,
+  getDailyWorkoutSummary,
   getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
   getMonthlyHeatmap,
+  getPreviousSessionSummary,
   getTodaySets,
   getTodayTotalHoldSeconds,
   getTodayTotalReps,
@@ -49,27 +57,27 @@ import {
   parseBackupJson,
   saveAims,
   saveCustomExercises,
+  saveCustomTemplates,
   savePhotos,
+  saveRestDates,
   saveRestEndsAt,
   saveSets,
   saveSettings,
+  toggleRestDateInList,
   toLocalDateKey
 } from './storage';
 import type {
-  AiPreferredSide,
   AppSettings,
-  BuiltinPosePreset,
   ExerciseDefinition,
   MuscleGroupId,
-  PosePresetId,
   ProgressPhotoEntry,
   TrackingType,
-  WorkoutSet
+  WorkoutSet,
+  WorkoutTemplate
 } from './types';
 import { GlobalWakeLock } from './wake-lock';
 
 type AppTab = 'workout' | 'stats' | 'vault' | 'settings';
-type WorkoutMode = 'manual' | 'camera';
 
 interface ConfirmDialogState {
   title: string;
@@ -77,24 +85,6 @@ interface ConfirmDialogState {
   danger?: boolean;
   onConfirm: () => Promise<void> | void;
 }
-
-const ALL_AI_PRESETS: readonly BuiltinPosePreset[] = [
-  'pullup',
-  'pushup',
-  'dip',
-  'curl',
-  'wrist_curl',
-  'overhead_tricep',
-  'lateral_raise',
-  'front_raise',
-  'shoulder_press',
-  'row',
-  'fly',
-  'squat',
-  'situp',
-  'plank',
-  'dead_hang'
-];
 
 function esc(value: string): string {
   return value
@@ -117,30 +107,30 @@ function formatClockMMSS(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatDateKeyHuman(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-');
+  if (!y || !m || !d) return dateKey;
+  return `${d}/${m}/${y}`;
+}
+
 export class GymCountApp {
   private root: HTMLElement;
   private sets: WorkoutSet[];
   private customExercises: ExerciseDefinition[];
   private aims: Record<string, number>;
   private photos: ProgressPhotoEntry[];
+  private restDates: string[];
+  private customTemplates: WorkoutTemplate[];
   private settings: AppSettings;
 
   private activeTab: AppTab = 'workout';
-  private workoutMode: WorkoutMode = 'manual';
   private activeGroup: MuscleGroupId = 'back';
   private activeExerciseId = 'pullup';
+  private activeTemplateId: string | null = null;
   private pendingReps = 0;
 
   private manualHoldRunning = false;
   private manualHoldInterval: ReturnType<typeof setInterval> | null = null;
-
-  private cameraController: AiCameraController | null = null;
-  private cameraActive = false;
-  private cameraStatus: 'idle' | 'loading' | 'running' | 'error' = 'idle';
-  private aiCameraFacing: 'user' | 'environment' = 'user';
-  private cameraMessage = '';
-  private lastTick: RepTickResult | null = null;
-  private prevAiReps = 0;
 
   private restEndsAtMs: number | null = null;
   private restPausedRemainingSec: number | null = null;
@@ -160,6 +150,18 @@ export class GymCountApp {
   private lightboxPhotoId: string | null = null;
   private confirmModal: ConfirmDialogState | null = null;
   private lastFocusBeforeModal: HTMLElement | null = null;
+
+  // 3D Exercise Demo state
+  private demoModalOpen = false;
+  private demoSpeed: 0.5 | 1 = 1;
+  private demoPaused = false;
+  private demoView: DemoViewPreset = 'three_quarter';
+  private demoPlayer: ExerciseDemoPlayer | null = null;
+
+  // Daily detail & Workout Templates modal state
+  private detailDateKey: string | null = null;
+  private templateModalOpen = false;
+  private templateModalError = '';
 
   // Stats state
   private statsExerciseFilter = 'all_reps';
@@ -182,9 +184,6 @@ export class GymCountApp {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private otaBusy = false;
 
-  private videoEl: HTMLVideoElement | null = null;
-  private canvasEl: HTMLCanvasElement | null = null;
-
   constructor(root: HTMLElement) {
     this.root = root;
     const snap = loadSyncSnapshot();
@@ -192,8 +191,9 @@ export class GymCountApp {
     this.customExercises = snap.customExercises;
     this.aims = snap.aims;
     this.photos = snap.photos;
+    this.restDates = snap.restDates;
+    this.customTemplates = snap.customTemplates;
     this.settings = snap.settings;
-    this.cameraMessage = this.defaultCameraPrompt();
 
     const ex = this.getActiveExercise();
     this.activeGroup = ex.muscleGroup;
@@ -220,15 +220,25 @@ export class GymCountApp {
     return this.settings.language === 'en';
   }
 
-  private defaultCameraPrompt(): string {
-    return this.isEn()
-      ? 'Tap "Start AI Camera" for instant 0s offline RTMPose tracking'
-      : 'Nhấn "Bật Camera AI" để nhận diện RTMPose tức thì 100% offline';
+  private getTemplateLabel(tpl: WorkoutTemplate): string {
+    return this.isEn() && tpl.nameEn ? tpl.nameEn : tpl.name;
+  }
+
+  private getAllTemplates(): WorkoutTemplate[] {
+    return [...BUILTIN_TEMPLATES, ...this.customTemplates];
+  }
+
+  private getActiveTemplate(): WorkoutTemplate | null {
+    if (!this.activeTemplateId) return null;
+    return this.getAllTemplates().find((tpl) => tpl.id === this.activeTemplateId) ?? null;
   }
 
   private hasOpenModal(): boolean {
     return Boolean(
-      this.vaultCameraOpen ||
+      this.demoModalOpen ||
+        this.detailDateKey ||
+        this.templateModalOpen ||
+        this.vaultCameraOpen ||
         this.customModalOpen ||
         this.aimModalOpen ||
         this.editingSetId ||
@@ -238,8 +248,18 @@ export class GymCountApp {
     );
   }
 
+  private disposeDemoPlayer(): void {
+    this.demoPlayer?.dispose();
+    this.demoPlayer = null;
+  }
+
   private closeAllModals(): void {
     this.stopVaultCamera();
+    this.disposeDemoPlayer();
+    this.demoModalOpen = false;
+    this.detailDateKey = null;
+    this.templateModalOpen = false;
+    this.templateModalError = '';
     this.customModalOpen = false;
     this.customModalError = '';
     this.editingCustomExerciseId = null;
@@ -266,6 +286,8 @@ export class GymCountApp {
     this.customExercises = hydrated.customExercises;
     this.aims = hydrated.aims;
     this.photos = hydrated.photos;
+    this.restDates = hydrated.restDates;
+    this.customTemplates = hydrated.customTemplates;
     this.settings = hydrated.settings;
     this.syncDefaultComparePhotos();
     this.render();
@@ -338,7 +360,7 @@ export class GymCountApp {
     });
 
     window.addEventListener('pagehide', () => {
-      this.cameraController?.dispose();
+      this.disposeDemoPlayer();
       this.stopVaultCamera();
       this.wakeLock.dispose();
     });
@@ -405,6 +427,41 @@ export class GymCountApp {
     }
     document.body.appendChild(layer);
     setTimeout(() => layer.remove(), 1900);
+  }
+
+  private toggleRestDate(dateKey: string): void {
+    this.restDates = toggleRestDateInList(this.restDates, dateKey);
+    void saveRestDates(this.restDates);
+    const active = this.restDates.includes(dateKey);
+    void playTapHaptic(this.settings.hapticsEnabled);
+    this.showToast(
+      active
+        ? this.isEn()
+          ? `Marked ${formatDateKeyHuman(dateKey)} as Rest Day (Streak safe)`
+          : `Đã đánh dấu ${formatDateKeyHuman(dateKey)} là Ngày nghỉ phục hồi`
+        : this.isEn()
+          ? `Removed Rest Day for ${formatDateKeyHuman(dateKey)}`
+          : `Đã bỏ đánh dấu ngày nghỉ ${formatDateKeyHuman(dateKey)}`
+    );
+    this.render();
+  }
+
+  private selectTemplate(templateId: string): void {
+    const tpl = this.getAllTemplates().find((item) => item.id === templateId);
+    if (!tpl || tpl.exerciseIds.length === 0) return;
+
+    this.activeTemplateId = tpl.id;
+    const todaySetIds = new Set(getTodaySets(this.sets).map((s) => s.exerciseId));
+    const nextPending = tpl.exerciseIds.find((id) => !todaySetIds.has(id)) ?? tpl.exerciseIds[0];
+    this.switchExercise(nextPending);
+  }
+
+  private advanceTemplateExercise(): void {
+    const tpl = this.getActiveTemplate();
+    if (!tpl || tpl.exerciseIds.length === 0) return;
+    const idx = tpl.exerciseIds.indexOf(this.activeExerciseId);
+    const nextId = tpl.exerciseIds[(idx + 1) % tpl.exerciseIds.length];
+    this.switchExercise(nextId);
   }
 
   private adjustManualReps(delta: number): void {
@@ -484,11 +541,8 @@ export class GymCountApp {
     if (this.pendingReps <= 0) return;
     this.stopManualHold();
     const ex = this.getActiveExercise();
-    const source: WorkoutSet['source'] = this.workoutMode === 'camera' ? 'ai' : 'manual';
-    const newSet = createWorkoutSet(ex.id, this.pendingReps, source, Date.now());
+    const newSet = createWorkoutSet(ex.id, this.pendingReps, 'manual', Date.now());
     this.pendingReps = 0;
-    this.prevAiReps = 0;
-    this.cameraController?.resetReps();
     this.commitNewSet(newSet, ex);
     this.render();
   }
@@ -546,6 +600,8 @@ export class GymCountApp {
       this.customExercises = hydrated.customExercises;
       this.aims = hydrated.aims;
       this.photos = hydrated.photos;
+      this.restDates = hydrated.restDates;
+      this.customTemplates = hydrated.customTemplates;
       this.settings = hydrated.settings;
       this.syncDefaultComparePhotos();
 
@@ -674,100 +730,6 @@ export class GymCountApp {
     this.updateRestTimerDom();
   }
 
-  private async startCamera(): Promise<void> {
-    const ex = this.getActiveExercise();
-    if (ex.posePreset === 'manual') {
-      this.showToast(this.isEn() ? 'Manual counting exercise' : 'Bài tập này dùng đếm thủ công');
-      return;
-    }
-    if (!this.videoEl || !this.canvasEl) return;
-
-    void primeFeedbackAudio();
-    const preset = ex.posePreset;
-    if (!this.cameraController) {
-      this.cameraController = new AiCameraController(preset, {
-        sensitivity: this.settings.aiSensitivity,
-        preferredSide: this.settings.aiPreferredSide
-      });
-    } else {
-      this.cameraController.setExercise(preset);
-      this.cameraController.setAiOptions({
-        sensitivity: this.settings.aiSensitivity,
-        preferredSide: this.settings.aiPreferredSide
-      });
-    }
-    this.cameraController.setFacingMode(this.aiCameraFacing);
-    this.videoEl.classList.toggle('camera-video--rear', this.aiCameraFacing === 'environment');
-
-    this.cameraActive = true;
-    this.cameraStatus = 'loading';
-    this.prevAiReps = 0;
-    this.pendingReps = 0;
-    this.cameraController.resetReps();
-    this.updateCameraHud();
-
-    await this.cameraController.start(this.videoEl, this.canvasEl, {
-      onStatus: (status, message) => {
-        this.cameraStatus = status === 'error' ? 'error' : status;
-        if (status === 'error') {
-          this.cameraActive = false;
-        }
-        this.cameraMessage = message ?? '';
-        this.updateCameraHud();
-      },
-      onTick: (tick) => {
-        this.lastTick = tick;
-        if (tick.trackingType === 'hold') {
-          if (tick.holdSeconds !== this.pendingReps) {
-            this.pendingReps = tick.holdSeconds;
-            if (tick.holdSeconds > 0 && tick.holdSeconds % 10 === 0) {
-              void playRepFeedback({
-                sound: this.settings.soundEnabled,
-                haptics: this.settings.hapticsEnabled,
-                kind: 'rep'
-              });
-            }
-          }
-        } else if (tick.reps > this.prevAiReps) {
-          const added = tick.reps - this.prevAiReps;
-          this.prevAiReps = tick.reps;
-          this.pendingReps += added;
-          void playRepFeedback({
-            sound: this.settings.soundEnabled,
-            haptics: this.settings.hapticsEnabled,
-            kind: 'rep'
-          });
-        }
-        this.updateCameraHud();
-        this.updateWorkoutCountersOnly();
-      }
-    });
-  }
-
-  private stopCamera(): void {
-    this.cameraActive = false;
-    this.cameraStatus = 'idle';
-    this.cameraController?.stop(this.videoEl, this.canvasEl);
-    this.updateCameraHud();
-  }
-
-  private async flipAiCamera(): Promise<void> {
-    this.aiCameraFacing = this.aiCameraFacing === 'user' ? 'environment' : 'user';
-    this.cameraController?.setFacingMode(this.aiCameraFacing);
-    this.videoEl?.classList.toggle('camera-video--rear', this.aiCameraFacing === 'environment');
-    void playTapHaptic(this.settings.hapticsEnabled);
-    if (this.cameraActive) {
-      this.stopCamera();
-      await this.startCamera();
-    } else {
-      this.showToast(
-        this.isEn()
-          ? `Camera: ${this.aiCameraFacing === 'user' ? 'Front' : 'Rear'}`
-          : `Camera AI: ${this.aiCameraFacing === 'user' ? 'Cam trước' : 'Cam sau'}`
-      );
-    }
-  }
-
   private switchMuscleGroup(groupId: MuscleGroupId): void {
     this.activeGroup = groupId;
     const list = getExercisesByGroup(groupId, this.customExercises);
@@ -784,30 +746,8 @@ export class GymCountApp {
     this.activeExerciseId = id;
     const ex = this.getActiveExercise();
     this.activeGroup = ex.muscleGroup;
-
-    if (ex.posePreset === 'manual' && this.workoutMode === 'camera') {
-      this.stopCamera();
-      this.workoutMode = 'manual';
-    } else if (this.cameraController && ex.posePreset !== 'manual') {
-      this.cameraController.setExercise(ex.posePreset);
-      this.prevAiReps = 0;
-    }
     this.pendingReps = 0;
     void playTapHaptic(this.settings.hapticsEnabled);
-    this.render();
-  }
-
-  private switchMode(mode: WorkoutMode): void {
-    if (this.workoutMode === mode) return;
-    if (mode === 'camera' && this.getActiveExercise().posePreset === 'manual') {
-      this.showToast(this.isEn() ? 'Custom exercise uses manual mode' : 'Bài tập tùy chỉnh này chỉ dùng đếm thủ công');
-      return;
-    }
-    this.stopManualHold();
-    if (mode === 'manual' && this.cameraActive) {
-      this.stopCamera();
-    }
-    this.workoutMode = mode;
     this.render();
   }
 
@@ -827,51 +767,6 @@ export class GymCountApp {
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="save-set"]').forEach((btn) => {
       btn.disabled = this.pendingReps <= 0;
     });
-  }
-
-  private updateCameraHud(): void {
-    const placeholder = this.root.querySelector<HTMLElement>('#camera-placeholder');
-    const placeholderMsg = this.root.querySelector<HTMLElement>('#camera-placeholder-msg');
-    const toggleBtn = this.root.querySelector<HTMLButtonElement>('#btn-toggle-camera');
-    const repVal = this.root.querySelector<HTMLElement>('#hud-rep-val');
-    const metricsEl = this.root.querySelector<HTMLElement>('#hud-ai-metrics');
-    const statusBadge = this.root.querySelector<HTMLElement>('#hud-status-badge');
-    const romFill = this.root.querySelector<HTMLElement>('#hud-rom-fill');
-    const romPct = this.root.querySelector<HTMLElement>('#hud-rom-pct');
-    const angleText = this.root.querySelector<HTMLElement>('#hud-angle-text');
-
-    if (placeholder) placeholder.classList.toggle('hidden', this.cameraStatus === 'running');
-    if (placeholderMsg) placeholderMsg.textContent = this.cameraMessage;
-    if (toggleBtn) toggleBtn.textContent = this.cameraActive ? this.tr('pauseCamera') : this.tr('startCamera');
-    const ex = this.getActiveExercise();
-    if (repVal) {
-      repVal.textContent =
-        ex.trackingType === 'hold' ? formatClockMMSS(this.pendingReps) : String(this.pendingReps);
-    }
-    if (metricsEl) {
-      const fps = this.lastTick?.fps ?? 0;
-      const conf = this.lastTick?.avgConfidence ?? 0;
-      metricsEl.textContent = this.cameraStatus === 'running' ? `${fps} FPS • ${conf}%` : '';
-    }
-    if (statusBadge) {
-      const tick = this.lastTick;
-      statusBadge.textContent = tick?.formWarning ?? tick?.statusText ?? 'RTMPose AI Offline';
-      statusBadge.classList.toggle('hud-badge--invalid', tick?.formQuality === 'invalid');
-      statusBadge.classList.toggle('hud-badge--good', tick?.formQuality === 'good');
-    }
-    const rom = Math.round((this.lastTick?.romProgress ?? 0) * 100);
-    if (romFill) {
-      romFill.style.width = `${rom}%`;
-      romFill.classList.toggle('rom-fill--invalid', this.lastTick?.formQuality === 'invalid');
-    }
-    if (romPct) romPct.textContent = `${rom}%`;
-    if (angleText) {
-      const prefix = this.isEn() ? 'Joint angle' : 'Góc khớp';
-      angleText.textContent =
-        this.lastTick?.angleDeg !== null && this.lastTick?.angleDeg !== undefined
-          ? `${prefix}: ${this.lastTick.angleDeg}°`
-          : `${prefix}: --°`;
-    }
   }
 
   private updateRestTimerDom(): void {
@@ -960,7 +855,7 @@ export class GymCountApp {
       if (!stream) throw lastErr ?? new Error('Camera unavailable');
 
       if (!this.vaultCameraOpen) {
-        for (const t of stream.getTracks()) t.stop();
+        for (const track of stream.getTracks()) track.stop();
         return;
       }
 
@@ -1084,6 +979,8 @@ export class GymCountApp {
       customExercises: this.customExercises,
       aims: this.aims,
       photos: portablePhotos,
+      restDates: this.restDates,
+      customTemplates: this.customTemplates,
       settings: this.settings
     });
     const blob = new Blob([json], { type: 'application/json' });
@@ -1113,6 +1010,8 @@ export class GymCountApp {
             this.customExercises = imported.customExercises;
             this.aims = imported.aims;
             this.photos = imported.photos;
+            this.restDates = imported.restDates;
+            this.customTemplates = imported.customTemplates;
             this.settings = imported.settings;
             this.photoSrcCache.clear();
             this.syncDefaultComparePhotos();
@@ -1121,6 +1020,8 @@ export class GymCountApp {
               saveCustomExercises(this.customExercises),
               saveAims(this.aims),
               savePhotos(this.photos),
+              saveRestDates(this.restDates),
+              saveCustomTemplates(this.customTemplates),
               saveSettings(this.settings),
               restoreVaultPhotoFiles(this.photos)
             ]);
@@ -1141,7 +1042,7 @@ export class GymCountApp {
 
   private renderHeader(): string {
     const todayReps = getTodayTotalReps(this.sets, Date.now(), undefined, this.customExercises);
-    const streak = getWorkoutStreak(this.sets);
+    const streak = getWorkoutStreak(this.sets, Date.now(), this.restDates);
     const activeEx = this.getActiveExercise();
     const pr = getExercisePR(this.sets, activeEx.id);
 
@@ -1153,7 +1054,7 @@ export class GymCountApp {
           </div>
           <div class="brand-text">
             <h1 class="brand-title">GYM Count</h1>
-            <p class="brand-sub">RTMPose Offline &bull; v${esc(getAppVersion())}</p>
+            <p class="brand-sub">100% Offline &bull; v${esc(getAppVersion())}</p>
           </div>
         </div>
         <div class="header-pills">
@@ -1171,6 +1072,8 @@ export class GymCountApp {
 
   private renderWorkoutTab(): string {
     const lang = this.settings.language;
+    const todayKey = toLocalDateKey();
+    const isRestToday = this.restDates.includes(todayKey);
     const groupExercises = getExercisesByGroup(this.activeGroup, this.customExercises);
     const activeEx = this.getActiveExercise();
     const todayTotalEx = getTodayTotalReps(this.sets, Date.now(), activeEx.id, this.customExercises);
@@ -1182,14 +1085,88 @@ export class GymCountApp {
     const prEx = getExercisePR(this.sets, activeEx.id);
     const currentPrIds = getCurrentPrSetIds(this.sets);
     const todaySets = getTodaySets(this.sets);
-    const poseCfg = activeEx.posePreset !== 'manual' ? EXERCISE_POSE_CONFIGS[activeEx.posePreset] : null;
+    const todayDoneExIds = new Set(todaySets.map((s) => s.exerciseId));
+    const prevSession = getPreviousSessionSummary(this.sets, activeEx.id);
+    const allTemplates = this.getAllTemplates();
+    const activeTemplate = this.getActiveTemplate();
     const remaining = this.getRestRemainingSec();
     const isHold = activeEx.trackingType === 'hold';
     const unitLabel = isHold ? (this.isEn() ? 'sec' : 'giây') : 'reps';
+    const unitShort = isHold ? 's' : '';
     const isPaused = this.restPausedRemainingSec !== null;
 
     return `
       <div class="tab-enter">
+        <section class="template-bar" id="templates-bar" aria-label="Workout Templates and Rest Day">
+          <div class="template-top-row">
+            <span class="section-title" style="font-size:0.86rem">${ICONS.list} ${esc(this.tr('templatesTitle'))}</span>
+            <div class="template-actions-inline">
+              <button
+                type="button"
+                class="rest-day-btn ${isRestToday ? 'rest-day-btn--active' : ''}"
+                id="btn-toggle-rest-today"
+                aria-pressed="${isRestToday}"
+              >
+                ${ICONS.moon}
+                <span>${esc(this.tr('restDayTodayBtn'))}</span>
+              </button>
+              <button type="button" class="chip-mini-btn" id="btn-open-templates-modal">
+                ${ICONS.plus}
+                <span>${esc(this.tr('templatesManageBtn'))}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="exercise-strip" role="listbox" aria-label="Routine Presets">
+            ${allTemplates
+              .map(
+                (tpl) => `
+              <button
+                type="button"
+                class="template-chip ${tpl.id === this.activeTemplateId ? 'template-chip--active' : ''}"
+                data-template-id="${esc(tpl.id)}"
+              >
+                ${esc(this.getTemplateLabel(tpl))}
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          ${
+            activeTemplate
+              ? `<div class="routine-box" id="active-routine-box">
+                  <div class="routine-steps">
+                    ${activeTemplate.exerciseIds
+                      .map((exId) => {
+                        const rex = resolveExercise(exId, this.customExercises);
+                        const done = todayDoneExIds.has(rex.id);
+                        const active = rex.id === activeEx.id;
+                        return `
+                          <button
+                            type="button"
+                            class="routine-step ${done ? 'routine-step--done' : ''} ${active ? 'routine-step--active' : ''}"
+                            data-routine-ex="${esc(rex.id)}"
+                          >
+                            ${done ? ICONS.check : ''}
+                            <span>${esc(rex.name)}</span>
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                  <div class="routine-footer">
+                    <button type="button" class="chip-mini-btn" id="btn-routine-exit">${esc(this.tr('templateExit'))}</button>
+                    <button type="button" class="chip-mini-btn" id="btn-routine-next" style="background:var(--color-primary);color:var(--color-on-primary)">
+                      <span>${esc(this.tr('templateNextEx'))}</span>
+                      ${ICONS.chevronRight}
+                    </button>
+                  </div>
+                </div>`
+              : ''
+          }
+        </section>
+
         <section class="strip-stack" aria-label="${this.isEn() ? 'Muscle groups and exercises' : 'Nhóm cơ và bài tập'}">
           <div class="exercise-strip" role="tablist" aria-label="Muscle Groups">
             ${MUSCLE_GROUPS.map(
@@ -1249,13 +1226,15 @@ export class GymCountApp {
               </div>
               <div class="muted-text tabular">
                 ${
-                  aimPct >= 100
-                    ? this.isEn()
-                      ? 'Daily Aim completed!'
-                      : 'Hoàn thành mục tiêu hôm nay!'
-                    : this.isEn()
-                      ? `${Math.max(0, aim - todayTotalEx)} ${unitLabel} left to Aim`
-                      : `Còn ${Math.max(0, aim - todayTotalEx)} ${unitLabel} để đạt Aim`
+                  isRestToday
+                    ? esc(this.tr('restDayActiveBadge'))
+                    : aimPct >= 100
+                      ? this.isEn()
+                        ? 'Daily Aim completed!'
+                        : 'Hoàn thành mục tiêu hôm nay!'
+                      : this.isEn()
+                        ? `${Math.max(0, aim - todayTotalEx)} ${unitLabel} left to Aim`
+                        : `Còn ${Math.max(0, aim - todayTotalEx)} ${unitLabel} để đạt Aim`
                 }
               </div>
             </div>
@@ -1266,32 +1245,16 @@ export class GymCountApp {
           </button>
         </div>
 
-        <div class="segmented" role="tablist" aria-label="Mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${this.workoutMode === 'manual'}"
-            class="segmented-btn ${this.workoutMode === 'manual' ? 'segmented-btn--active' : ''}"
-            data-mode="manual"
-          >
-            ${ICONS.hand}
-            <span>${esc(this.tr('modeManual'))}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${this.workoutMode === 'camera'}"
-            class="segmented-btn ${this.workoutMode === 'camera' ? 'segmented-btn--active' : ''}"
-            data-mode="camera"
-          >
-            ${ICONS.camera}
-            <span>${esc(this.tr('modeCamera'))}</span>
-          </button>
-        </div>
-
-        <section class="card ${this.workoutMode === 'manual' ? '' : 'hidden'}" aria-label="Manual counter">
-          <div class="counter-display">
+        <section class="card" aria-label="Rep Counter & Form Guide">
+          <div class="counter-top-meta">
             <div class="counter-exercise-label">${esc(activeEx.name)} &bull; ${esc(activeEx.subtitle)}</div>
+            <button type="button" class="demo-trigger-btn" id="btn-open-demo-modal">
+              ${ICONS.cube}
+              <span>${esc(this.tr('viewDemo3d'))}</span>
+            </button>
+          </div>
+
+          <div class="counter-display">
             ${
               activeEx.isCustom
                 ? `<div class="custom-ex-actions">
@@ -1305,7 +1268,16 @@ export class GymCountApp {
             </div>
             <div class="counter-sub tabular">
               ${this.isEn() ? 'Personal Record (PR)' : 'Kỷ lục cá nhân (PR)'}:
-              <strong id="manual-pr-val">${prEx}${isHold ? 's' : ''}</strong>${this.isEn() ? '/set' : '/hiệp'}
+              <strong id="manual-pr-val">${prEx}${unitShort}</strong>${this.isEn() ? '/set' : '/hiệp'}
+            </div>
+            <div class="prev-session-pill tabular" id="prev-session-line">
+              ${
+                prevSession
+                  ? `${esc(this.tr('prevSessionPrefix'))} (${esc(prevSession.dateLabel)}): ${prevSession.setsReps
+                      .map((r) => `${r}${unitShort}`)
+                      .join(' · ')}`
+                  : esc(this.tr('noPrevSession'))
+              }
             </div>
           </div>
 
@@ -1326,52 +1298,6 @@ export class GymCountApp {
                   <button type="button" class="btn-rep btn-rep--plus" data-delta="10" aria-label="+10 reps">+10</button>
                 </div>`
           }
-
-          <button type="button" class="btn-primary-cta" data-action="save-set" ${this.pendingReps <= 0 ? 'disabled' : ''}>
-            ${ICONS.check}
-            <span>${esc(this.tr('saveSet'))}</span>
-          </button>
-        </section>
-
-        <section class="card ${this.workoutMode === 'camera' ? '' : 'hidden'}" aria-label="AI Camera">
-          <div class="section-header">
-            <h2 class="section-title">${esc(activeEx.name)} &mdash; RTMPose AI</h2>
-            <span class="muted-text">${esc(this.tr('instantScan'))}</span>
-          </div>
-
-          <div class="camera-stage" id="camera-stage-host">
-            <div class="camera-hud-top">
-              <div class="hud-badge" id="hud-status-badge">${esc(this.lastTick?.statusText ?? 'RTMPose AI Offline')}</div>
-              <div class="hud-rep-box">
-                <div class="hud-rep-val tabular" id="hud-rep-val">${isHold ? formatClockMMSS(this.pendingReps) : this.pendingReps}</div>
-                <div class="hud-rep-lbl">${isHold ? (this.isEn() ? 'SEC' : 'GIÂY') : 'REPS'}</div>
-                <div class="hud-metrics-line tabular" id="hud-ai-metrics"></div>
-              </div>
-            </div>
-            <div class="camera-hud-bottom">
-              <div class="rom-row">
-                <span id="hud-angle-text" class="tabular">${this.isEn() ? 'Joint angle' : 'Góc khớp'}: --°</span>
-                <span id="hud-rom-pct" class="tabular">0%</span>
-              </div>
-              <div class="rom-track"><div class="rom-fill" id="hud-rom-fill"></div></div>
-              <div class="muted-text">${esc(poseCfg?.hint ?? '')}</div>
-            </div>
-            <div class="camera-placeholder ${this.cameraStatus === 'running' ? 'hidden' : ''}" id="camera-placeholder">
-              ${ICONS.camera}
-              <p id="camera-placeholder-msg" class="muted-text">${esc(this.cameraMessage)}</p>
-            </div>
-          </div>
-
-          <div class="camera-actions-row camera-actions-row--3">
-            <button type="button" class="btn-secondary" id="btn-ai-flip-cam">
-              ${ICONS.flip}
-              <span>${esc(this.tr('flipCamera'))}</span>
-            </button>
-            <button type="button" class="btn-secondary" id="btn-toggle-camera">
-              ${this.cameraActive ? esc(this.tr('pauseCamera')) : esc(this.tr('startCamera'))}
-            </button>
-            <button type="button" class="btn-secondary" id="btn-reset-ai">${esc(this.tr('resetZero'))}</button>
-          </div>
 
           <button type="button" class="btn-primary-cta" data-action="save-set" ${this.pendingReps <= 0 ? 'disabled' : ''}>
             ${ICONS.check}
@@ -1437,15 +1363,13 @@ export class GymCountApp {
                     .map((s) => {
                       const ex = resolveExercise(s.exerciseId, this.customExercises);
                       const srcLabel =
-                        s.source === 'ai'
-                          ? 'RTMPose'
-                          : s.source === 'repeat'
-                            ? this.isEn()
-                              ? 'Repeat'
-                              : 'Lặp lại'
-                            : this.isEn()
-                              ? 'Manual'
-                              : 'Thủ công';
+                        s.source === 'repeat'
+                          ? this.isEn()
+                            ? 'Repeat'
+                            : 'Lặp lại'
+                          : this.isEn()
+                            ? 'Manual'
+                            : 'Thủ công';
                       const isPr = currentPrIds.has(s.id);
                       const u = ex.trackingType === 'hold' ? 's' : ' reps';
                       return `
@@ -1484,7 +1408,7 @@ export class GymCountApp {
     const lang = this.settings.language;
     const todayReps = getTodayTotalReps(this.sets, Date.now(), undefined, this.customExercises);
     const todayHoldSec = getTodayTotalHoldSeconds(this.sets, Date.now(), this.customExercises);
-    const streak = getWorkoutStreak(this.sets);
+    const streak = getWorkoutStreak(this.sets, Date.now(), this.restDates);
     const activeEx = this.getActiveExercise();
     const activePr = getExercisePR(this.sets, activeEx.id);
     const allExercises = this.getAllExercises();
@@ -1517,7 +1441,8 @@ export class GymCountApp {
       month: hmMonth,
       exerciseId: filterExId,
       customExercises: this.customExercises,
-      trackingType: filterTracking
+      trackingType: filterTracking,
+      restDates: this.restDates
     });
 
     const maxVal = Math.max(10, ...series.map((p) => p.totalReps));
@@ -1605,6 +1530,8 @@ export class GymCountApp {
             </div>
           </div>
 
+          <div class="muted-text" style="margin:-4px 0 2px">${esc(this.tr('statsHeatmapHint'))}</div>
+
           <div class="heatmap-weekdays">
             ${weekdays.map((w) => `<span>${esc(w)}</span>`).join('')}
           </div>
@@ -1613,14 +1540,17 @@ export class GymCountApp {
               .map((cell) =>
                 cell.isPad
                   ? '<div class="heat-cell heat-cell--pad" aria-hidden="true"></div>'
-                  : `<div
-                      class="heat-cell heat-lvl-${cell.level}"
+                  : `<button
+                      type="button"
+                      class="heat-cell heat-cell--btn heat-lvl-${cell.level} ${cell.isRestDay ? 'heat-cell--rest' : ''}"
+                      data-heatmap-date="${esc(cell.dateKey)}"
                       title="${esc(cell.dateKey)}: ${cell.totalReps}${unit}"
-                      aria-label="${esc(cell.dateKey)}: ${cell.totalReps}${unit}"
+                      aria-label="${esc(cell.dateKey)}: ${cell.totalReps}${unit}${cell.isRestDay ? ' (Rest Day)' : ''}"
                       style="${cell.dateKey === todayKey ? 'border:2px solid #F8FAFC;' : ''}"
                     >
+                      ${cell.isRestDay ? '<span class="heat-rest-dot" aria-hidden="true"></span>' : ''}
                       <span class="tabular">${cell.dayOfMonth}</span>
-                    </div>`
+                    </button>`
               )
               .join('')}
           </div>
@@ -1878,31 +1808,6 @@ export class GymCountApp {
           </div>
         </section>
 
-        <section class="card" aria-label="AI Settings">
-          <h2 class="section-title">${ICONS.camera} ${esc(this.tr('settingsAiTitle'))}</h2>
-
-          <div class="setting-field">
-            <span class="setting-desc">${esc(this.tr('settingsSensitivity'))}</span>
-            <div class="segmented">
-              <button type="button" class="segmented-btn ${this.settings.aiSensitivity === 'strict' ? 'segmented-btn--active' : ''}" data-set-sensitivity="strict">
-                ${esc(this.tr('settingsStrict'))}
-              </button>
-              <button type="button" class="segmented-btn ${this.settings.aiSensitivity === 'easy' ? 'segmented-btn--active' : ''}" data-set-sensitivity="easy">
-                ${esc(this.tr('settingsEasy'))}
-              </button>
-            </div>
-          </div>
-
-          <label class="setting-field">
-            <span class="setting-desc">${esc(this.tr('settingsSide'))}</span>
-            <select class="input-field" id="select-ai-side">
-              <option value="auto" ${this.settings.aiPreferredSide === 'auto' ? 'selected' : ''}>${esc(this.tr('settingsSideAuto'))}</option>
-              <option value="left" ${this.settings.aiPreferredSide === 'left' ? 'selected' : ''}>${esc(this.tr('settingsSideLeft'))}</option>
-              <option value="right" ${this.settings.aiPreferredSide === 'right' ? 'selected' : ''}>${esc(this.tr('settingsSideRight'))}</option>
-            </select>
-          </label>
-        </section>
-
         <section class="card" aria-label="Daily Notification">
           <h2 class="section-title">${ICONS.bell} ${esc(this.tr('settingsNotifyTitle'))}</h2>
 
@@ -1979,6 +1884,191 @@ export class GymCountApp {
               </button>
             </div>
           </div>
+        </div>
+      `;
+    }
+
+    if (this.demoModalOpen) {
+      const ex = this.getActiveExercise();
+      const cfg = getExerciseDemoConfig(ex.id, ex.muscleGroup);
+      const cues = cfg.cues[this.settings.language];
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="demo-modal-title">
+          <div class="modal-sheet">
+            <div class="section-header">
+              <h2 class="section-title" id="demo-modal-title">${ICONS.cube} ${esc(ex.name)} &mdash; 3D</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Close">${ICONS.close}</button>
+            </div>
+
+            <div class="demo-stage">
+              <canvas id="demo-canvas" class="demo-canvas" width="320" height="250"></canvas>
+              <div class="demo-drag-hint">${esc(this.tr('demoDragHint'))}</div>
+            </div>
+
+            <div class="demo-controls-row">
+              <div class="demo-pill-group">
+                <button type="button" class="chip-mini-btn" id="btn-demo-speed" style="${this.demoSpeed === 0.5 ? 'border-color:var(--color-primary);color:#FDBA74' : ''}">
+                  ${this.demoSpeed === 0.5 ? esc(this.tr('demoSlow')) : esc(this.tr('demoNormal'))}
+                </button>
+                <button type="button" class="chip-mini-btn" id="btn-demo-play-pause">
+                  ${this.demoPaused ? ICONS.play : ICONS.pause}
+                  <span>${this.demoPaused ? esc(this.tr('demoPlay')) : esc(this.tr('demoPause'))}</span>
+                </button>
+              </div>
+
+              <div class="demo-pill-group">
+                <button type="button" class="chip-mini-btn" data-demo-view="three_quarter" style="${this.demoView === 'three_quarter' ? 'border-color:var(--color-primary);color:#FDBA74' : ''}">${esc(this.tr('demoView3q'))}</button>
+                <button type="button" class="chip-mini-btn" data-demo-view="side" style="${this.demoView === 'side' ? 'border-color:var(--color-primary);color:#FDBA74' : ''}">${esc(this.tr('demoViewSide'))}</button>
+                <button type="button" class="chip-mini-btn" data-demo-view="front" style="${this.demoView === 'front' ? 'border-color:var(--color-primary);color:#FDBA74' : ''}">${esc(this.tr('demoViewFront'))}</button>
+              </div>
+            </div>
+
+            <div class="demo-cues-box">
+              <div style="font-size:0.84rem;font-weight:800;color:var(--color-secondary)">${esc(cues.tempo)}</div>
+              <div style="font-size:0.82rem"><strong>${esc(this.tr('demoPrimaryMuscles'))}:</strong> ${esc(cues.muscles)}</div>
+              <div style="font-size:0.82rem;font-weight:700">${esc(this.tr('demoMistakes'))}:</div>
+              <ul class="demo-mistake-list">
+                ${cues.mistakes.map((m) => `<li>${esc(m)}</li>`).join('')}
+              </ul>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.detailDateKey) {
+      const dateKey = this.detailDateKey;
+      const summary = getDailyWorkoutSummary(this.sets, dateKey, this.customExercises);
+      const isRest = this.restDates.includes(dateKey);
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="day-detail-title">
+          <div class="modal-sheet">
+            <div class="section-header">
+              <h2 class="section-title" id="day-detail-title">${esc(this.tr('dayDetailTitle'))}: ${esc(formatDateKeyHuman(dateKey))}</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Close">${ICONS.close}</button>
+            </div>
+
+            <div class="day-summary-kpis">
+              <div class="kpi-card">
+                <span class="kpi-val tabular" style="color:var(--color-primary)">${summary.totalReps}</span>
+                <span class="kpi-lbl">Reps</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-val tabular" style="color:#38BDF8">${summary.totalHoldSeconds}s</span>
+                <span class="kpi-lbl">${this.isEn() ? 'Hold' : 'Giữ tĩnh'}</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-val tabular" style="color:#4ADE80">${summary.setCount}</span>
+                <span class="kpi-lbl">${this.isEn() ? 'Sets' : 'Hiệp'}</span>
+              </div>
+            </div>
+
+            ${
+              isRest
+                ? `<div class="rest-day-btn rest-day-btn--active" style="justify-content:center;padding:8px 12px">
+                    ${ICONS.moon}
+                    <span>${esc(this.tr('dayDetailRestNote'))}</span>
+                  </div>`
+                : ''
+            }
+
+            ${
+              summary.exercises.length === 0
+                ? `<p class="muted-text" style="margin:2px 0">${esc(this.tr('dayDetailEmpty'))}</p>`
+                : `<div class="day-ex-list">
+                    ${summary.exercises
+                      .map((grp) => {
+                        const u = grp.exercise.trackingType === 'hold' ? 's' : '';
+                        const breakdown = grp.sets.map((s) => `${s.reps}${u}`).join(' · ');
+                        return `
+                          <div class="day-ex-row">
+                            <div>
+                              <div style="font-weight:700;font-size:0.9rem">${esc(grp.exercise.name)}</div>
+                              <div class="muted-text tabular">${grp.sets.length} ${this.isEn() ? 'sets' : 'hiệp'}: ${esc(breakdown)}</div>
+                            </div>
+                            <span class="set-reps-badge tabular">${grp.subtotal}${u || ' reps'}</span>
+                          </div>
+                        `;
+                      })
+                      .join('')}
+                  </div>`
+            }
+
+            <button
+              type="button"
+              class="btn-secondary ${isRest ? 'rest-day-btn--active' : ''}"
+              id="btn-toggle-rest-detail"
+              data-rest-date="${esc(dateKey)}"
+            >
+              ${ICONS.moon}
+              <span>${isRest ? esc(this.tr('restDayUnmarkAction')) : esc(this.tr('restDayMarkAction'))}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.templateModalOpen) {
+      const allEx = this.getAllExercises();
+      return `
+        <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="template-modal-title">
+          <form class="modal-sheet" id="template-form">
+            <div class="section-header">
+              <h2 class="section-title" id="template-modal-title">${esc(this.tr('templateCreateTitle'))}</h2>
+              <button type="button" class="icon-action-btn" id="btn-close-modals" aria-label="Close">${ICONS.close}</button>
+            </div>
+
+            ${
+              this.customTemplates.length > 0
+                ? `<div class="day-ex-list" style="max-height:130px">
+                    ${this.customTemplates
+                      .map(
+                        (tpl) => `
+                        <div class="day-ex-row">
+                          <div>
+                            <div style="font-weight:700;font-size:0.88rem">${esc(tpl.name)}</div>
+                            <div class="muted-text tabular">${tpl.exerciseIds.length} ${this.isEn() ? 'exercises' : 'bài tập'}</div>
+                          </div>
+                          <div style="display:flex;gap:6px">
+                            <button type="button" class="chip-mini-btn" data-use-custom-tpl="${esc(tpl.id)}">${this.isEn() ? 'Start' : 'Chọn'}</button>
+                            <button type="button" class="chip-mini-btn chip-mini-btn--danger" data-delete-custom-tpl="${esc(tpl.id)}" aria-label="Delete ${esc(tpl.name)}">${ICONS.trash}</button>
+                          </div>
+                        </div>
+                      `
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+
+            <label class="setting-field">
+              <span class="setting-title">${esc(this.tr('templateNameLabel'))}</span>
+              <input type="text" class="input-field" id="template-name-input" placeholder="e.g. Upper Calisthenics..." maxlength="36" />
+            </label>
+
+            <div class="setting-field">
+              <span class="setting-title">${esc(this.tr('templateExercisesLabel'))}</span>
+              <div class="template-ex-checklist">
+                ${allEx
+                  .map(
+                    (ex) => `
+                    <label class="template-ex-option">
+                      <input type="checkbox" name="tpl-ex" value="${esc(ex.id)}" ${ex.id === this.activeExerciseId ? 'checked' : ''} />
+                      <span>${esc(ex.name)}</span>
+                    </label>
+                  `
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            ${this.templateModalError ? `<div class="error-text" role="alert">${esc(this.templateModalError)}</div>` : ''}
+
+            <button type="submit" class="btn-primary-cta">
+              ${ICONS.check}
+              <span>${esc(this.tr('templateSaveBtn'))}</span>
+            </button>
+          </form>
         </div>
       `;
     }
@@ -2116,17 +2206,6 @@ export class GymCountApp {
               </select>
             </label>
 
-            <label class="setting-field">
-              <span class="setting-title">RTMPose AI Preset</span>
-              <select class="input-field" id="custom-preset-select">
-                <option value="manual" ${(editingEx?.posePreset ?? 'manual') === 'manual' ? 'selected' : ''}>Manual only</option>
-                ${ALL_AI_PRESETS.map((p) => {
-                  const cfg = EXERCISE_POSE_CONFIGS[p];
-                  return `<option value="${p}" ${editingEx?.posePreset === p ? 'selected' : ''}>${esc(cfg.label)} (${cfg.trackingType})</option>`;
-                }).join('')}
-              </select>
-            </label>
-
             ${this.customModalError ? `<div class="error-text" role="alert">${esc(this.customModalError)}</div>` : ''}
 
             <button type="submit" class="btn-primary-cta">
@@ -2175,25 +2254,16 @@ export class GymCountApp {
     return '';
   }
 
-  private ensureVideoNodesAttached(): void {
-    const host = this.root.querySelector<HTMLElement>('#camera-stage-host');
-    if (!host) return;
-    if (!this.videoEl) {
-      this.videoEl = document.createElement('video');
-      this.videoEl.className = 'camera-video';
-      this.videoEl.setAttribute('playsinline', 'true');
-      this.videoEl.setAttribute('autoplay', 'true');
-      this.videoEl.muted = true;
-    }
-    this.videoEl.classList.toggle('camera-video--rear', this.aiCameraFacing === 'environment');
-    if (!this.canvasEl) {
-      this.canvasEl = document.createElement('canvas');
-      this.canvasEl.className = 'camera-canvas';
-    }
-    if (this.videoEl.parentElement !== host) {
-      host.prepend(this.canvasEl);
-      host.prepend(this.videoEl);
-    }
+  private mountDemoPlayerIfOpen(): void {
+    this.disposeDemoPlayer();
+    if (!this.demoModalOpen) return;
+    const canvas = this.root.querySelector<HTMLCanvasElement>('#demo-canvas');
+    if (!canvas) return;
+    const ex = this.getActiveExercise();
+    this.demoPlayer = new ExerciseDemoPlayer(canvas, ex.id, ex.muscleGroup);
+    this.demoPlayer.setSpeed(this.demoSpeed);
+    this.demoPlayer.setPaused(this.demoPaused);
+    this.demoPlayer.setViewPreset(this.demoView);
   }
 
   private bindPullToRefresh(): void {
@@ -2212,7 +2282,7 @@ export class GymCountApp {
         if (this.ptrRefreshing || this.hasOpenModal()) return;
         if (window.scrollY > 2) return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.exercise-strip, .ba-viewport, .swipe-front, .vault-deck')) return;
+        if (target?.closest('.exercise-strip, .routine-steps, .ba-viewport, .swipe-front, .vault-deck')) return;
         if (e.touches.length !== 1) return;
         startY = e.touches[0].clientY;
         startX = e.touches[0].clientX;
@@ -2443,7 +2513,6 @@ export class GymCountApp {
     this.root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.dataset.tab as AppTab;
-        if (nextTab !== 'workout' && this.cameraActive) this.stopCamera();
         if (nextTab !== 'vault' && this.vaultCameraOpen) this.stopVaultCamera();
         this.activeTab = nextTab;
         this.render();
@@ -2463,32 +2532,80 @@ export class GymCountApp {
       });
     });
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => this.switchMode(btn.dataset.mode as WorkoutMode));
+    // Templates & Rest Day
+    this.root.querySelectorAll<HTMLButtonElement>('[data-template-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.templateId) this.selectTemplate(btn.dataset.templateId);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-routine-ex]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.routineEx) this.switchExercise(btn.dataset.routineEx);
+      });
+    });
+    this.root.querySelector('#btn-routine-next')?.addEventListener('click', () => this.advanceTemplateExercise());
+    this.root.querySelector('#btn-routine-exit')?.addEventListener('click', () => {
+      this.activeTemplateId = null;
+      this.render();
+    });
+    this.root.querySelector('#btn-open-templates-modal')?.addEventListener('click', (e) => {
+      this.lastFocusBeforeModal = e.currentTarget as HTMLElement;
+      this.templateModalOpen = true;
+      this.templateModalError = '';
+      this.render();
+    });
+    this.root.querySelector('#btn-toggle-rest-today')?.addEventListener('click', () => {
+      this.toggleRestDate(toLocalDateKey());
     });
 
+    // 3D Form Simulator Modal
+    this.root.querySelector('#btn-open-demo-modal')?.addEventListener('click', (e) => {
+      this.lastFocusBeforeModal = e.currentTarget as HTMLElement;
+      this.demoModalOpen = true;
+      this.demoPaused = false;
+      this.demoSpeed = 1;
+      this.demoView = 'three_quarter';
+      this.render();
+    });
+    this.root.querySelector('#btn-demo-speed')?.addEventListener('click', (e) => {
+      this.demoSpeed = this.demoSpeed === 1 ? 0.5 : 1;
+      this.demoPlayer?.setSpeed(this.demoSpeed);
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.textContent = this.demoSpeed === 0.5 ? this.tr('demoSlow') : this.tr('demoNormal');
+      btn.style.borderColor = this.demoSpeed === 0.5 ? 'var(--color-primary)' : '';
+      btn.style.color = this.demoSpeed === 0.5 ? '#FDBA74' : '';
+    });
+    this.root.querySelector('#btn-demo-play-pause')?.addEventListener('click', (e) => {
+      this.demoPaused = !this.demoPaused;
+      this.demoPlayer?.setPaused(this.demoPaused);
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.innerHTML = `${this.demoPaused ? ICONS.play : ICONS.pause}<span>${esc(
+        this.demoPaused ? this.tr('demoPlay') : this.tr('demoPause')
+      )}</span>`;
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-demo-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = btn.dataset.demoView as DemoViewPreset | undefined;
+        if (!view) return;
+        this.demoView = view;
+        this.demoPlayer?.setViewPreset(view);
+        this.root.querySelectorAll<HTMLButtonElement>('[data-demo-view]').forEach((b) => {
+          const active = b.dataset.demoView === view;
+          b.style.borderColor = active ? 'var(--color-primary)' : '';
+          b.style.color = active ? '#FDBA74' : '';
+        });
+      });
+    });
+
+    // Manual Counter
     this.root.querySelectorAll<HTMLButtonElement>('[data-delta]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.adjustManualReps(Number.parseInt(btn.dataset.delta ?? '0', 10));
       });
     });
-
     this.root.querySelector('#btn-toggle-manual-hold')?.addEventListener('click', () => this.toggleManualHold());
     this.root.querySelectorAll<HTMLButtonElement>('[data-action="save-set"]').forEach((btn) => {
       btn.addEventListener('click', () => this.saveCurrentSet());
-    });
-
-    this.root.querySelector('#btn-ai-flip-cam')?.addEventListener('click', () => void this.flipAiCamera());
-    this.root.querySelector('#btn-toggle-camera')?.addEventListener('click', () => {
-      if (this.cameraActive) this.stopCamera();
-      else void this.startCamera();
-    });
-    this.root.querySelector('#btn-reset-ai')?.addEventListener('click', () => {
-      this.pendingReps = 0;
-      this.prevAiReps = 0;
-      this.cameraController?.resetReps();
-      this.updateCameraHud();
-      this.updateWorkoutCountersOnly();
     });
 
     // Rest Timer
@@ -2586,6 +2703,61 @@ export class GymCountApp {
       if (handler) void handler();
     });
 
+    this.root.querySelector('#btn-toggle-rest-detail')?.addEventListener('click', (e) => {
+      const dk = (e.currentTarget as HTMLButtonElement).dataset.restDate;
+      if (dk) this.toggleRestDate(dk);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-use-custom-tpl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tid = btn.dataset.useCustomTpl;
+        this.templateModalOpen = false;
+        if (tid) this.selectTemplate(tid);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-delete-custom-tpl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tid = btn.dataset.deleteCustomTpl;
+        if (!tid) return;
+        this.customTemplates = this.customTemplates.filter((item) => item.id !== tid);
+        if (this.activeTemplateId === tid) this.activeTemplateId = null;
+        void saveCustomTemplates(this.customTemplates);
+        this.render();
+      });
+    });
+
+    this.root.querySelector('#template-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = this.root.querySelector<HTMLInputElement>('#template-name-input')?.value.trim() ?? '';
+      const selectedIds = Array.from(
+        this.root.querySelectorAll<HTMLInputElement>('input[name="tpl-ex"]:checked')
+      ).map((inp) => inp.value);
+
+      if (!name) {
+        this.templateModalError = this.isEn() ? 'Please enter a template name.' : 'Vui lòng nhập tên buổi tập mẫu.';
+        this.render();
+        return;
+      }
+      if (selectedIds.length === 0) {
+        this.templateModalError = this.isEn() ? 'Select at least 1 exercise.' : 'Chọn ít nhất 1 bài tập.';
+        this.render();
+        return;
+      }
+
+      const newTpl: WorkoutTemplate = {
+        id: `tpl_custom_${Date.now()}`,
+        name,
+        exerciseIds: selectedIds,
+        isCustom: true
+      };
+      this.customTemplates = [...this.customTemplates, newTpl];
+      void saveCustomTemplates(this.customTemplates);
+      this.templateModalOpen = false;
+      this.templateModalError = '';
+      this.selectTemplate(newTpl.id);
+      this.showToast(this.isEn() ? `Saved template "${name}"` : `Đã lưu mẫu "${name}"`);
+    });
+
     this.root.querySelector('#edit-set-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       if (!this.editingSetId) return;
@@ -2626,8 +2798,6 @@ export class GymCountApp {
         this.activeGroup) as MuscleGroupId;
       const tracking = (this.root.querySelector<HTMLSelectElement>('#custom-tracking-select')?.value ??
         'reps') as TrackingType;
-      const preset = (this.root.querySelector<HTMLSelectElement>('#custom-preset-select')?.value ??
-        'manual') as PosePresetId;
 
       if (this.editingCustomExerciseId) {
         this.customExercises = this.customExercises.map((ex) =>
@@ -2635,9 +2805,8 @@ export class GymCountApp {
             ? {
                 ...ex,
                 name,
-                subtitle: preset === 'manual' ? 'Custom' : `AI: ${preset}`,
+                subtitle: 'Custom',
                 muscleGroup: group,
-                posePreset: preset,
                 trackingType: tracking
               }
             : ex
@@ -2655,9 +2824,8 @@ export class GymCountApp {
       const newEx: ExerciseDefinition = {
         id: `custom_${Date.now()}`,
         name,
-        subtitle: preset === 'manual' ? 'Custom' : `AI: ${preset}`,
+        subtitle: 'Custom',
         muscleGroup: group,
-        posePreset: preset,
         trackingType: tracking,
         defaultAim: tracking === 'hold' ? 90 : 40,
         isCustom: true
@@ -2710,6 +2878,16 @@ export class GymCountApp {
         this.render();
       }
     });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-heatmap-date]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dk = btn.dataset.heatmapDate;
+        if (!dk) return;
+        this.lastFocusBeforeModal = btn;
+        this.detailDateKey = dk;
+        this.render();
+      });
+    });
+
     this.root.querySelector('#btn-export-backup')?.addEventListener('click', () => void this.exportBackupFile());
     this.root.querySelector('#btn-import-backup')?.addEventListener('click', () => {
       this.root.querySelector<HTMLInputElement>('#input-import-backup')?.click();
@@ -2777,24 +2955,8 @@ export class GymCountApp {
         const lang = btn.dataset.setLang === 'en' ? 'en' : 'vi';
         this.settings = { ...this.settings, language: lang };
         void saveSettings(this.settings);
-        this.cameraMessage = this.defaultCameraPrompt();
         this.render();
       });
-    });
-    this.root.querySelectorAll<HTMLButtonElement>('[data-set-sensitivity]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const sens = btn.dataset.setSensitivity === 'easy' ? 'easy' : 'strict';
-        this.settings = { ...this.settings, aiSensitivity: sens };
-        this.cameraController?.setAiOptions({ sensitivity: sens });
-        void saveSettings(this.settings);
-        this.render();
-      });
-    });
-    this.root.querySelector<HTMLSelectElement>('#select-ai-side')?.addEventListener('change', (e) => {
-      const side = (e.target as HTMLSelectElement).value as AiPreferredSide;
-      this.settings = { ...this.settings, aiPreferredSide: side };
-      this.cameraController?.setAiOptions({ preferredSide: side });
-      void saveSettings(this.settings);
     });
     this.root.querySelectorAll<HTMLButtonElement>('[data-toggle]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2843,8 +3005,8 @@ export class GymCountApp {
       this.openConfirmDialog({
         title: this.isEn() ? 'Reset All App Data' : 'Xóa toàn bộ dữ liệu',
         body: this.isEn()
-          ? 'This clears all workout history, custom exercises, Aims, and Progress Vault photos.'
-          : 'Hành động này sẽ xóa sạch toàn bộ lịch sử tập, bài tập tùy chỉnh, Aim và Kho ảnh.',
+          ? 'This clears all workout history, custom exercises, Aims, Rest Days, Templates, and Progress Vault photos.'
+          : 'Hành động này sẽ xóa sạch toàn bộ lịch sử tập, bài tập tùy chỉnh, Aim, Ngày nghỉ, Buổi tập mẫu và Kho ảnh.',
         danger: true,
         onConfirm: async () => {
           for (const p of this.photos) await deleteVaultPhotoFile(p);
@@ -2854,6 +3016,9 @@ export class GymCountApp {
           this.customExercises = [];
           this.aims = {};
           this.photos = [];
+          this.restDates = [];
+          this.customTemplates = [];
+          this.activeTemplateId = null;
           this.photoSrcCache.clear();
           this.vaultActiveIndex = 0;
           this.activeExerciseId = BUILTIN_EXERCISES[0].id;
@@ -2872,8 +3037,7 @@ export class GymCountApp {
 
   public render(): void {
     document.documentElement.lang = this.settings.language;
-    if (this.videoEl?.parentElement) this.videoEl.remove();
-    if (this.canvasEl?.parentElement) this.canvasEl.remove();
+    this.disposeDemoPlayer();
 
     const bodyHtml =
       this.activeTab === 'workout'
@@ -2914,9 +3078,8 @@ export class GymCountApp {
     `;
 
     this.syncToastDom();
-    if (this.activeTab === 'workout') {
-      this.ensureVideoNodesAttached();
-      this.updateCameraHud();
+    if (this.demoModalOpen) {
+      this.mountDemoPlayerIfOpen();
     } else if (this.activeTab === 'vault' || this.lightboxPhotoId) {
       void this.hydrateVisibleVaultImages();
     }

@@ -65,12 +65,6 @@ const otaBaseUrl = resolveGitPagesUrl();
 
 export default defineConfig({
   base: './',
-  resolve: process.env.VITEST
-    ? undefined
-    : {
-        // Use external WASM build of onnxruntime-web so Vite avoids duplicating the 29MB .wasm into dist/assets/
-        conditions: ['onnxruntime-web-use-extern-wasm', 'import', 'module', 'browser', 'default']
-      },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
     __OTA_BASE_URL__: JSON.stringify(otaBaseUrl)

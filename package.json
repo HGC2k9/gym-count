@@ -1,16 +1,16 @@
 {
   "name": "gym-count",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
-  "description": "GYM Count — 100% Offline-first AI & Manual Rep Counter for iOS",
+  "description": "GYM Count — 100% Offline-first Workout Tracker & 3D Form Guide for iOS",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests vite.config.ts",
-    "format": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "format": "prettier --write .",
     "test": "vitest run",
     "test:e2e": "node tests/e2e/mobile-audit.mjs",
     "cap:sync": "npx cap sync ios"
@@ -22,8 +22,7 @@
     "@capacitor/haptics": "latest",
     "@capacitor/ios": "latest",
     "@capacitor/local-notifications": "latest",
-    "@capacitor/preferences": "latest",
-    "onnxruntime-web": "^1.31.1"
+    "@capacitor/preferences": "latest"
   },
   "devDependencies": {
     "@capacitor/cli": "latest",

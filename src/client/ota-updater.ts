@@ -5,13 +5,13 @@ import { compareSemver, type OtaManifest } from '../shared/ota-utils';
 export const OTA_STATE_KEY = 'gymcount.ota_state.v1';
 export const OTA_CHECK_TIMEOUT_MS = 4000;
 export const OTA_ROLLBACK_TIMEOUT_MS = 3000;
+export const MAX_WEBVIEW_OTA_FILE_BYTES = 10 * 1024 * 1024;
 
 export interface OtaRuntimeState {
   pendingVersion: string | null;
   pendingConfirmed: boolean;
   activeVersion: string;
   failedVersions: string[];
-  cachedHashes?: Record<string, string>;
   lastCheckedAt: number | null;
   lastStatus: string;
 }
@@ -45,11 +45,6 @@ function isTextAsset(relPath: string): boolean {
     if (lower.endsWith(ext)) return true;
   }
   return false;
-}
-
-function isHeavyModelAsset(relPath: string): boolean {
-  const lower = relPath.toLowerCase();
-  return lower.startsWith('models/') || lower.endsWith('.wasm') || lower.endsWith('.onnx');
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -278,12 +273,9 @@ export interface OtaCheckOptions {
   autoApply?: boolean;
 }
 
-const MAX_WEBVIEW_OTA_FILE_BYTES = 45 * 1024 * 1024;
-
 /**
- * Check version.json from GitHub Pages in the background (4s timeout, silent on offline).
- * Only downloads/applies when autoApply is enabled (explicit user action).
- * Skips unchanged heavy .wasm/.onnx model binaries already matched in cache or local app bundle.
+ * Lightweight OTA updater for compact < 500 KB web bundles:
+ * checks version.json (4s timeout), reuses matching SHA-256 local assets, and applies atomically.
  */
 export async function checkAndApplyOtaUpdate(
   otaBaseUrl: string,
@@ -389,17 +381,9 @@ export async function checkAndApplyOtaUpdate(
       throw new Error('Manifest thiếu index.html');
     }
 
-    const cachedHashes: Record<string, string> = { ...(state.cachedHashes ?? {}) };
-
     for (const file of files) {
-      const heavy = isHeavyModelAsset(file.path);
-      if (heavy && file.sha256 && cachedHashes[file.path] === file.sha256) {
-        // Heavy .wasm/.onnx asset with identical SHA-256 already persisted in ota-current — skip 0 MB
-        continue;
-      }
-
       if (typeof file.size === 'number' && file.size > MAX_WEBVIEW_OTA_FILE_BYTES) {
-        throw new Error(`Tệp ${file.path} vượt quá giới hạn bộ nhớ WebView — vui lòng cập nhật bản .ipa mới`);
+        throw new Error(`Tệp ${file.path} vượt quá giới hạn WebView OTA — vui lòng cập nhật bản .ipa mới`);
       }
 
       const isText = isTextAsset(file.path);
@@ -422,7 +406,7 @@ export async function checkAndApplyOtaUpdate(
 
       if (payload === null) {
         const assetController = new AbortController();
-        const assetTimer = setTimeout(() => assetController.abort(), heavy ? 35000 : 15000);
+        const assetTimer = setTimeout(() => assetController.abort(), 12000);
         try {
           const remoteRes = await deps.fetchFn(`${base}${file.path}`, {
             cache: 'no-store',
@@ -438,9 +422,6 @@ export async function checkAndApplyOtaUpdate(
       }
 
       await deps.writeBundleFile(file.path, payload, isText);
-      if (file.sha256) {
-        cachedHashes[file.path] = file.sha256;
-      }
       payload = null;
     }
 
@@ -449,7 +430,6 @@ export async function checkAndApplyOtaUpdate(
       ...state,
       pendingVersion: manifest.version,
       pendingConfirmed: false,
-      cachedHashes,
       lastCheckedAt: checkedAt,
       lastStatus: `Đang áp dụng OTA v${manifest.version}...`
     });

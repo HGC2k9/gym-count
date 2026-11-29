@@ -1,4 +1,4 @@
-import type { ExerciseDefinition, MuscleGroupId, MuscleGroupMeta } from './types';
+import type { ExerciseDefinition, MuscleGroupId, MuscleGroupMeta, WorkoutTemplate } from './types';
 
 export const MUSCLE_GROUPS: readonly MuscleGroupMeta[] = [
   { id: 'back', name: 'Back', shortName: 'Back' },
@@ -16,7 +16,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Bicep Curl',
     subtitle: 'Dumbbell Bicep Curl',
     muscleGroup: 'biceps',
-    posePreset: 'curl',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -26,7 +25,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Hammer Curl',
     subtitle: 'Neutral-Grip Curl',
     muscleGroup: 'biceps',
-    posePreset: 'curl',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -36,7 +34,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Wrist Curl',
     subtitle: 'Forearm Flexion',
     muscleGroup: 'biceps',
-    posePreset: 'wrist_curl',
     trackingType: 'reps',
     defaultAim: 50,
     isCustom: false
@@ -46,7 +43,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Dead Hang',
     subtitle: 'Isometric Bar Hang (s)',
     muscleGroup: 'biceps',
-    posePreset: 'dead_hang',
     trackingType: 'hold',
     defaultAim: 90,
     isCustom: false
@@ -58,7 +54,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Dip',
     subtitle: 'Parallel Bar Dip',
     muscleGroup: 'triceps',
-    posePreset: 'dip',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -68,7 +63,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Overhead Tricep Extension',
     subtitle: 'Tricep Extension',
     muscleGroup: 'triceps',
-    posePreset: 'overhead_tricep',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -80,7 +74,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Lateral Raise',
     subtitle: 'Side Delt Raise',
     muscleGroup: 'shoulders',
-    posePreset: 'lateral_raise',
     trackingType: 'reps',
     defaultAim: 45,
     isCustom: false
@@ -90,7 +83,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Front Raise',
     subtitle: 'Anterior Delt Raise',
     muscleGroup: 'shoulders',
-    posePreset: 'front_raise',
     trackingType: 'reps',
     defaultAim: 45,
     isCustom: false
@@ -100,7 +92,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Shoulder Press',
     subtitle: 'Overhead Press',
     muscleGroup: 'shoulders',
-    posePreset: 'shoulder_press',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -112,7 +103,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Pull-up',
     subtitle: 'Overhand Vertical Pull',
     muscleGroup: 'back',
-    posePreset: 'pullup',
     trackingType: 'reps',
     defaultAim: 30,
     isCustom: false
@@ -122,7 +112,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Chin-up',
     subtitle: 'Underhand Vertical Pull',
     muscleGroup: 'back',
-    posePreset: 'pullup',
     trackingType: 'reps',
     defaultAim: 30,
     isCustom: false
@@ -132,7 +121,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Dumbbell Row',
     subtitle: 'Single-Arm Bent Row',
     muscleGroup: 'back',
-    posePreset: 'row',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -144,7 +132,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Push-up',
     subtitle: 'Standard Horizontal Push',
     muscleGroup: 'chest',
-    posePreset: 'pushup',
     trackingType: 'reps',
     defaultAim: 60,
     isCustom: false
@@ -154,7 +141,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Dumbbell Fly',
     subtitle: 'Chest Isolation Fly',
     muscleGroup: 'chest',
-    posePreset: 'fly',
     trackingType: 'reps',
     defaultAim: 40,
     isCustom: false
@@ -166,7 +152,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Squat',
     subtitle: 'Bodyweight Squat',
     muscleGroup: 'legs_core',
-    posePreset: 'squat',
     trackingType: 'reps',
     defaultAim: 60,
     isCustom: false
@@ -176,7 +161,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Sit-up',
     subtitle: 'Core Crunch / Sit-up',
     muscleGroup: 'legs_core',
-    posePreset: 'situp',
     trackingType: 'reps',
     defaultAim: 60,
     isCustom: false
@@ -186,9 +170,39 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     name: 'Plank',
     subtitle: 'Isometric Core Hold (s)',
     muscleGroup: 'legs_core',
-    posePreset: 'plank',
     trackingType: 'hold',
     defaultAim: 120,
+    isCustom: false
+  }
+];
+
+export const BUILTIN_TEMPLATES: readonly WorkoutTemplate[] = [
+  {
+    id: 'tpl_push',
+    name: 'Đẩy (Push)',
+    nameEn: 'Push',
+    exerciseIds: ['pushup', 'dip', 'shoulder_press', 'lateral_raise', 'overhead_tricep'],
+    isCustom: false
+  },
+  {
+    id: 'tpl_pull',
+    name: 'Kéo (Pull)',
+    nameEn: 'Pull',
+    exerciseIds: ['pullup', 'chinup', 'dumbbell_row', 'dumbbell_curl', 'hammer_curl'],
+    isCustom: false
+  },
+  {
+    id: 'tpl_legs_core',
+    name: 'Chân & Bụng',
+    nameEn: 'Legs & Core',
+    exerciseIds: ['squat', 'situp', 'plank', 'dead_hang'],
+    isCustom: false
+  },
+  {
+    id: 'tpl_full_body',
+    name: 'Toàn thân (Full Body)',
+    nameEn: 'Full Body',
+    exerciseIds: ['pullup', 'pushup', 'squat', 'shoulder_press', 'plank'],
     isCustom: false
   }
 ];

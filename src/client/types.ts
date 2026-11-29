@@ -6,24 +6,6 @@ export type MuscleGroupId =
   | 'chest'
   | 'legs_core';
 
-export type BuiltinPosePreset =
-  | 'pullup'
-  | 'dip'
-  | 'pushup'
-  | 'curl'
-  | 'wrist_curl'
-  | 'overhead_tricep'
-  | 'lateral_raise'
-  | 'front_raise'
-  | 'shoulder_press'
-  | 'row'
-  | 'fly'
-  | 'squat'
-  | 'situp'
-  | 'plank'
-  | 'dead_hang';
-
-export type PosePresetId = BuiltinPosePreset | 'manual';
 export type TrackingType = 'reps' | 'hold';
 
 export interface MuscleGroupMeta {
@@ -37,7 +19,6 @@ export interface ExerciseDefinition {
   name: string;
   subtitle: string;
   muscleGroup: MuscleGroupId;
-  posePreset: PosePresetId;
   trackingType: TrackingType;
   defaultAim: number;
   isCustom: boolean;
@@ -51,7 +32,7 @@ export interface WorkoutSet {
   timestamp: number;
   /** Local calendar date key YYYY-MM-DD */
   dateKey: string;
-  source: 'manual' | 'ai' | 'repeat';
+  source: 'manual' | 'repeat' | 'ai';
 }
 
 export interface ProgressPhotoEntry {
@@ -66,9 +47,15 @@ export interface ProgressPhotoEntry {
   inlineDataUrl?: string;
 }
 
+export interface WorkoutTemplate {
+  id: string;
+  name: string;
+  nameEn?: string;
+  exerciseIds: string[];
+  isCustom: boolean;
+}
+
 export type AppLanguage = 'vi' | 'en';
-export type AiSensitivity = 'strict' | 'easy';
-export type AiPreferredSide = 'auto' | 'left' | 'right';
 
 export interface AppSettings {
   language: AppLanguage;
@@ -81,8 +68,6 @@ export interface AppSettings {
   dailyReminderMinute: number;
   otaAutoCheck: boolean;
   otaBaseUrl: string;
-  aiSensitivity: AiSensitivity;
-  aiPreferredSide: AiPreferredSide;
 }
 
 export interface DailySeriesPoint {
@@ -98,6 +83,7 @@ export interface HeatmapDay {
   totalReps: number;
   level: 0 | 1 | 2 | 3 | 4;
   isPad?: boolean;
+  isRestDay?: boolean;
 }
 
 export interface BackupPayload {
@@ -108,4 +94,6 @@ export interface BackupPayload {
   aims: Record<string, number>;
   settings: AppSettings;
   photos: ProgressPhotoEntry[];
+  restDates?: string[];
+  customTemplates?: WorkoutTemplate[];
 }

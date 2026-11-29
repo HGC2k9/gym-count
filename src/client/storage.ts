@@ -9,7 +9,8 @@ import type {
   HeatmapDay,
   ProgressPhotoEntry,
   TrackingType,
-  WorkoutSet
+  WorkoutSet,
+  WorkoutTemplate
 } from './types';
 
 export const STORAGE_KEYS = {
@@ -18,7 +19,9 @@ export const STORAGE_KEYS = {
   AIMS: 'gymcount.aims.v1',
   PHOTOS: 'gymcount.photos.v1',
   SETTINGS: 'gymcount.settings.v1',
-  REST_ENDS_AT: 'gymcount.rest_ends_at.v1'
+  REST_ENDS_AT: 'gymcount.rest_ends_at.v1',
+  REST_DATES: 'gymcount.rest_dates.v1',
+  CUSTOM_TEMPLATES: 'gymcount.custom_templates.v1'
 } as const;
 
 export interface PreferencesAdapter {
@@ -32,6 +35,8 @@ export interface PersistedState {
   aims: Record<string, number>;
   photos: ProgressPhotoEntry[];
   settings: AppSettings;
+  restDates: string[];
+  customTemplates: WorkoutTemplate[];
 }
 
 export function getDefaultSettings(): AppSettings {
@@ -46,9 +51,7 @@ export function getDefaultSettings(): AppSettings {
     dailyReminderHour: 18,
     dailyReminderMinute: 0,
     otaAutoCheck: true,
-    otaBaseUrl: defaultOta,
-    aiSensitivity: 'strict',
-    aiPreferredSide: 'auto'
+    otaBaseUrl: defaultOta
   };
 }
 
@@ -106,7 +109,7 @@ function sanitizeSets(raw: unknown): WorkoutSet[] {
       reps: s.reps,
       timestamp: s.timestamp,
       dateKey: s.dateKey,
-      source: s.source
+      source: s.source === 'repeat' || s.source === 'ai' ? s.source : 'manual'
     }));
 }
 
@@ -129,30 +132,101 @@ function sanitizePhotos(raw: unknown): ProgressPhotoEntry[] {
     }));
 }
 
+function sanitizeRestDates(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = raw.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return Array.from(new Set(valid)).sort();
+}
+
+function sanitizeTemplates(raw: unknown): WorkoutTemplate[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (tpl): tpl is WorkoutTemplate =>
+        Boolean(
+          tpl &&
+            typeof tpl === 'object' &&
+            typeof (tpl as WorkoutTemplate).id === 'string' &&
+            typeof (tpl as WorkoutTemplate).name === 'string' &&
+            Array.isArray((tpl as WorkoutTemplate).exerciseIds)
+        )
+    )
+    .map((tpl) => ({
+      id: tpl.id,
+      name: tpl.name,
+      ...(tpl.nameEn ? { nameEn: tpl.nameEn } : {}),
+      exerciseIds: tpl.exerciseIds.filter((id): id is string => typeof id === 'string'),
+      isCustom: true
+    }))
+    .filter((tpl) => tpl.exerciseIds.length > 0);
+}
+
+function sanitizeCustomExercises(raw: unknown): ExerciseDefinition[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (ex): ex is ExerciseDefinition =>
+        Boolean(
+          ex &&
+            typeof ex === 'object' &&
+            typeof (ex as ExerciseDefinition).id === 'string' &&
+            typeof (ex as ExerciseDefinition).name === 'string'
+        )
+    )
+    .map((ex) => ({
+      id: ex.id,
+      name: ex.name,
+      subtitle: ex.subtitle || 'Custom',
+      muscleGroup: ex.muscleGroup,
+      trackingType: ex.trackingType === 'hold' ? 'hold' : 'reps',
+      defaultAim: typeof ex.defaultAim === 'number' && ex.defaultAim > 0 ? ex.defaultAim : 40,
+      isCustom: true
+    }));
+}
+
+function mergeSettings(defaults: AppSettings, ...partials: Partial<AppSettings>[]): AppSettings {
+  const merged = Object.assign({}, defaults, ...partials) as AppSettings & Record<string, unknown>;
+  delete merged.aiSensitivity;
+  delete merged.aiPreferredSide;
+  return {
+    language: merged.language === 'en' ? 'en' : 'vi',
+    soundEnabled: merged.soundEnabled ?? defaults.soundEnabled,
+    hapticsEnabled: merged.hapticsEnabled ?? defaults.hapticsEnabled,
+    autoStartRestTimer: merged.autoStartRestTimer ?? defaults.autoStartRestTimer,
+    restPresetSec: merged.restPresetSec === 60 || merged.restPresetSec === 120 ? merged.restPresetSec : 90,
+    dailyReminderEnabled: merged.dailyReminderEnabled ?? defaults.dailyReminderEnabled,
+    dailyReminderHour: merged.dailyReminderHour ?? defaults.dailyReminderHour,
+    dailyReminderMinute: merged.dailyReminderMinute ?? defaults.dailyReminderMinute,
+    otaAutoCheck: merged.otaAutoCheck ?? defaults.otaAutoCheck,
+    otaBaseUrl: (typeof merged.otaBaseUrl === 'string' && merged.otaBaseUrl) || defaults.otaBaseUrl
+  };
+}
+
 /** Synchronous 0ms snapshot from localStorage cache for instant initial paint. */
 export function loadSyncSnapshot(): PersistedState {
   const defaults = getDefaultSettings();
   const sets = sanitizeSets(safeParse<unknown>(readLocalCache(STORAGE_KEYS.SETS), []));
-  const customExercises = safeParse<ExerciseDefinition[]>(
-    readLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES),
-    []
+  const customExercises = sanitizeCustomExercises(
+    safeParse<unknown>(readLocalCache(STORAGE_KEYS.CUSTOM_EXERCISES), [])
   );
   const aims = safeParse<Record<string, number>>(readLocalCache(STORAGE_KEYS.AIMS), {});
   const photos = sanitizePhotos(safeParse<unknown>(readLocalCache(STORAGE_KEYS.PHOTOS), []));
+  const restDates = sanitizeRestDates(safeParse<unknown>(readLocalCache(STORAGE_KEYS.REST_DATES), []));
+  const customTemplates = sanitizeTemplates(
+    safeParse<unknown>(readLocalCache(STORAGE_KEYS.CUSTOM_TEMPLATES), [])
+  );
   const savedSettings = safeParse<Partial<AppSettings>>(
     readLocalCache(STORAGE_KEYS.SETTINGS),
     {}
   );
   return {
     sets,
-    customExercises: Array.isArray(customExercises) ? customExercises : [],
+    customExercises,
     aims: aims && typeof aims === 'object' ? aims : {},
     photos,
-    settings: {
-      ...defaults,
-      ...savedSettings,
-      otaBaseUrl: savedSettings.otaBaseUrl || defaults.otaBaseUrl
-    }
+    restDates,
+    customTemplates,
+    settings: mergeSettings(defaults, savedSettings)
   };
 }
 
@@ -162,22 +236,30 @@ export async function hydrateFromPreferences(
 ): Promise<PersistedState> {
   const sync = loadSyncSnapshot();
   try {
-    const [setsRes, exRes, aimsRes, photosRes, settingsRes] = await Promise.all([
+    const [setsRes, exRes, aimsRes, photosRes, settingsRes, restDatesRes, templatesRes] = await Promise.all([
       prefs.get({ key: STORAGE_KEYS.SETS }),
       prefs.get({ key: STORAGE_KEYS.CUSTOM_EXERCISES }),
       prefs.get({ key: STORAGE_KEYS.AIMS }),
       prefs.get({ key: STORAGE_KEYS.PHOTOS }),
-      prefs.get({ key: STORAGE_KEYS.SETTINGS })
+      prefs.get({ key: STORAGE_KEYS.SETTINGS }),
+      prefs.get({ key: STORAGE_KEYS.REST_DATES }),
+      prefs.get({ key: STORAGE_KEYS.CUSTOM_TEMPLATES })
     ]);
 
     const sets = setsRes.value ? sanitizeSets(safeParse<unknown>(setsRes.value, sync.sets)) : sync.sets;
     const customExercises = exRes.value
-      ? safeParse<ExerciseDefinition[]>(exRes.value, sync.customExercises)
+      ? sanitizeCustomExercises(safeParse<unknown>(exRes.value, sync.customExercises))
       : sync.customExercises;
     const aims = aimsRes.value ? safeParse<Record<string, number>>(aimsRes.value, sync.aims) : sync.aims;
     const photos = photosRes.value
       ? sanitizePhotos(safeParse<unknown>(photosRes.value, sync.photos))
       : sync.photos;
+    const restDates = restDatesRes.value
+      ? sanitizeRestDates(safeParse<unknown>(restDatesRes.value, sync.restDates))
+      : sync.restDates;
+    const customTemplates = templatesRes.value
+      ? sanitizeTemplates(safeParse<unknown>(templatesRes.value, sync.customTemplates))
+      : sync.customTemplates;
     const savedSettings = settingsRes.value
       ? safeParse<Partial<AppSettings>>(settingsRes.value, {})
       : {};
@@ -185,15 +267,12 @@ export async function hydrateFromPreferences(
     const defaults = getDefaultSettings();
     const state: PersistedState = {
       sets,
-      customExercises: Array.isArray(customExercises) ? customExercises : [],
+      customExercises,
       aims: aims && typeof aims === 'object' ? aims : {},
       photos,
-      settings: {
-        ...defaults,
-        ...sync.settings,
-        ...savedSettings,
-        otaBaseUrl: savedSettings.otaBaseUrl || sync.settings.otaBaseUrl || defaults.otaBaseUrl
-      }
+      restDates,
+      customTemplates,
+      settings: mergeSettings(defaults, sync.settings, savedSettings)
     };
 
     writeLocalCache(STORAGE_KEYS.SETS, JSON.stringify(state.sets));
@@ -201,6 +280,8 @@ export async function hydrateFromPreferences(
     writeLocalCache(STORAGE_KEYS.AIMS, JSON.stringify(state.aims));
     writeLocalCache(STORAGE_KEYS.PHOTOS, JSON.stringify(state.photos));
     writeLocalCache(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+    writeLocalCache(STORAGE_KEYS.REST_DATES, JSON.stringify(state.restDates));
+    writeLocalCache(STORAGE_KEYS.CUSTOM_TEMPLATES, JSON.stringify(state.customTemplates));
     return state;
   } catch {
     return sync;
@@ -252,6 +333,27 @@ export async function saveSettings(
   await persistKey(STORAGE_KEYS.SETTINGS, settings, prefs);
 }
 
+export async function saveRestDates(
+  restDates: string[],
+  prefs: PreferencesAdapter = Preferences
+): Promise<void> {
+  await persistKey(STORAGE_KEYS.REST_DATES, sanitizeRestDates(restDates), prefs);
+}
+
+export async function saveCustomTemplates(
+  templates: WorkoutTemplate[],
+  prefs: PreferencesAdapter = Preferences
+): Promise<void> {
+  await persistKey(STORAGE_KEYS.CUSTOM_TEMPLATES, sanitizeTemplates(templates), prefs);
+}
+
+export function toggleRestDateInList(restDates: readonly string[], dateKey: string): string[] {
+  const next = new Set(restDates);
+  if (next.has(dateKey)) next.delete(dateKey);
+  else next.add(dateKey);
+  return Array.from(next).sort();
+}
+
 export function loadPersistedRestEndsAt(): number | null {
   const raw = readLocalCache(STORAGE_KEYS.REST_ENDS_AT);
   if (!raw) return null;
@@ -279,6 +381,8 @@ export async function clearAllAppData(prefs: PreferencesAdapter = Preferences): 
     persistKey(STORAGE_KEYS.CUSTOM_EXERCISES, [], prefs),
     persistKey(STORAGE_KEYS.AIMS, {}, prefs),
     persistKey(STORAGE_KEYS.PHOTOS, [], prefs),
+    persistKey(STORAGE_KEYS.REST_DATES, [], prefs),
+    persistKey(STORAGE_KEYS.CUSTOM_TEMPLATES, [], prefs),
     persistKey(STORAGE_KEYS.SETTINGS, defaults, prefs),
     saveRestEndsAt(null, prefs)
   ]);
@@ -341,6 +445,91 @@ export function getTodayTotalHoldSeconds(
   return getTodaySets(sets, nowMs)
     .filter((s) => resolveExercise(s.exerciseId, customExercises).trackingType === 'hold')
     .reduce((sum, s) => sum + s.reps, 0);
+}
+
+export interface DailyExerciseGroup {
+  exercise: ExerciseDefinition;
+  sets: WorkoutSet[];
+  subtotal: number;
+}
+
+export interface DailyWorkoutSummary {
+  dateKey: string;
+  totalReps: number;
+  totalHoldSeconds: number;
+  setCount: number;
+  exercises: DailyExerciseGroup[];
+}
+
+export function getDailyWorkoutSummary(
+  sets: readonly WorkoutSet[],
+  dateKey: string,
+  customExercises: readonly ExerciseDefinition[] = []
+): DailyWorkoutSummary {
+  const daySets = sets
+    .filter((s) => s.dateKey === dateKey)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const grouped = new Map<string, DailyExerciseGroup>();
+  let totalReps = 0;
+  let totalHoldSeconds = 0;
+
+  for (const s of daySets) {
+    const ex = resolveExercise(s.exerciseId, customExercises);
+    if (ex.trackingType === 'hold') totalHoldSeconds += s.reps;
+    else totalReps += s.reps;
+
+    const bucket = grouped.get(ex.id);
+    if (bucket) {
+      bucket.sets.push(s);
+      bucket.subtotal += s.reps;
+    } else {
+      grouped.set(ex.id, { exercise: ex, sets: [s], subtotal: s.reps });
+    }
+  }
+
+  return {
+    dateKey,
+    totalReps,
+    totalHoldSeconds,
+    setCount: daySets.length,
+    exercises: Array.from(grouped.values())
+  };
+}
+
+export interface PreviousSessionSummary {
+  dateKey: string;
+  dateLabel: string;
+  setsReps: number[];
+  totalReps: number;
+}
+
+/** Return the most recent workout session strictly before today for progressive overload reference. */
+export function getPreviousSessionSummary(
+  sets: readonly WorkoutSet[],
+  exerciseId: string,
+  nowMs = Date.now()
+): PreviousSessionSummary | null {
+  const todayKey = toLocalDateKey(nowMs);
+  let latestDateKey = '';
+
+  for (const s of sets) {
+    if (s.exerciseId !== exerciseId || s.dateKey >= todayKey) continue;
+    if (s.dateKey > latestDateKey) latestDateKey = s.dateKey;
+  }
+  if (!latestDateKey) return null;
+
+  const daySets = sets
+    .filter((s) => s.exerciseId === exerciseId && s.dateKey === latestDateKey)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const [, mm = '', dd = ''] = latestDateKey.split('-');
+  return {
+    dateKey: latestDateKey,
+    dateLabel: `${dd}/${mm}`,
+    setsReps: daySets.map((s) => s.reps),
+    totalReps: daySets.reduce((sum, s) => sum + s.reps, 0)
+  };
 }
 
 /** Dynamically compute the all-time single-set Personal Record from current sets. */
@@ -406,21 +595,37 @@ export function evaluateNewSetPR(
   };
 }
 
-/** Consecutive workout days ending today (or yesterday if not logged today yet). */
-export function getWorkoutStreak(sets: readonly WorkoutSet[], nowMs = Date.now()): number {
+/**
+ * Consecutive workout days ending today (or yesterday if not logged today yet).
+ * Designated Rest Days preserve the streak without adding extra days to the count.
+ */
+export function getWorkoutStreak(
+  sets: readonly WorkoutSet[],
+  nowMs = Date.now(),
+  restDates: readonly string[] = []
+): number {
   if (sets.length === 0) return 0;
   const activeDays = new Set(sets.map((s) => s.dateKey));
+  const restSet = new Set(restDates);
   const d = new Date(nowMs);
   d.setHours(12, 0, 0, 0);
 
-  if (!activeDays.has(toLocalDateKey(d.getTime()))) {
+  const todayKey = toLocalDateKey(d.getTime());
+  if (!activeDays.has(todayKey) && !restSet.has(todayKey)) {
     d.setDate(d.getDate() - 1);
-    if (!activeDays.has(toLocalDateKey(d.getTime()))) return 0;
+    const yesterdayKey = toLocalDateKey(d.getTime());
+    if (!activeDays.has(yesterdayKey) && !restSet.has(yesterdayKey)) return 0;
   }
 
   let streak = 0;
-  while (activeDays.has(toLocalDateKey(d.getTime()))) {
-    streak += 1;
+  // Cap scan at 3650 days (~10 years) for safety
+  for (let i = 0; i < 3650; i += 1) {
+    const key = toLocalDateKey(d.getTime());
+    if (activeDays.has(key)) {
+      streak += 1;
+    } else if (!restSet.has(key)) {
+      break;
+    }
     d.setDate(d.getDate() - 1);
   }
   return streak;
@@ -432,6 +637,7 @@ export interface HeatmapOptions {
   exerciseId?: string;
   customExercises?: readonly ExerciseDefinition[];
   trackingType?: TrackingType;
+  restDates?: readonly string[];
 }
 
 /** Generate Monday-first (T2–CN) calendar heatmap cells for a given month with leading pad cells. */
@@ -448,6 +654,7 @@ export function getMonthlyHeatmap(
   const leadingPads = (firstDow + 6) % 7; // Mon=0..Sun=6
   const customEx = options.customExercises ?? [];
   const targetType = options.trackingType ?? 'reps';
+  const restSet = new Set(options.restDates ?? []);
 
   const totals = new Map<string, number>();
   for (const s of sets) {
@@ -476,7 +683,13 @@ export function getMonthlyHeatmap(
             : totalReps < 120
               ? 3
               : 4;
-    cells.push({ dateKey: key, dayOfMonth: day, totalReps, level });
+    cells.push({
+      dateKey: key,
+      dayOfMonth: day,
+      totalReps,
+      level,
+      ...(restSet.has(key) ? { isRestDay: true } : {})
+    });
   }
   return cells;
 }
@@ -540,7 +753,9 @@ export function buildBackupJson(state: PersistedState): string {
     customExercises: state.customExercises,
     aims: state.aims,
     settings: state.settings,
-    photos: state.photos
+    photos: state.photos,
+    restDates: state.restDates,
+    customTemplates: state.customTemplates
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -554,12 +769,11 @@ export function parseBackupJson(raw: string): PersistedState {
   const defaults = getDefaultSettings();
   return {
     sets: sanitizeSets(parsed.sets),
-    customExercises: Array.isArray(parsed.customExercises) ? parsed.customExercises : [],
+    customExercises: sanitizeCustomExercises(parsed.customExercises),
     aims: parsed.aims && typeof parsed.aims === 'object' ? parsed.aims : {},
     photos: sanitizePhotos(parsed.photos),
-    settings: {
-      ...defaults,
-      ...(parsed.settings ?? {})
-    }
+    restDates: sanitizeRestDates(parsed.restDates),
+    customTemplates: sanitizeTemplates(parsed.customTemplates),
+    settings: mergeSettings(defaults, parsed.settings ?? {})
   };
 }

@@ -1,18 +1,22 @@
 # GYM Count
 
-Ứng dụng đếm reps & thời gian giữ tĩnh cho tập thể hình (iOS Capacitor + TypeScript, **100% Offline-first**), tích hợp AI Camera **RTMPose-Tiny ONNX** chạy cục bộ trên thiết bị, Kho Ảnh riêng tư dạng Card Stack và hệ thống tự động cập nhật OTA qua GitHub Pages.
+Ứng dụng đếm reps, theo dõi hiệp tập tại nhà và mô phỏng kỹ thuật 3D cho iOS (**Capacitor iOS + TypeScript, 100% Offline-first**), tích hợp Kho Ảnh riêng tư dạng Card Stack, bảo vệ Streak ngày nghỉ phục hồi và tự động cập nhật OTA siêu gọn nhẹ qua GitHub Pages.
 
 ## Kiến trúc chính
 
-- **RTMPose-Tiny ONNX 100% Offline (`src/client/pose-counter.ts`, `public/models/rtmpose/`):** Nhận diện 17 điểm khớp COCO qua `onnxruntime-web` (WASM SIMD, giải phóng tensor mỗi frame, throttle ~20fps, canvas overlay 60fps), hỗ trợ đổi cam trước/sau, độ nhạy `Strict / Easy`, chọn hướng khớp ưu tiên và hiển thị HUD `FPS • Confidence %`.
-- **Thư viện 17 bài tập chuẩn quốc tế & Bài tập tùy chỉnh (`src/client/exercises.ts`):** Đầy đủ 6 nhóm cơ, hỗ trợ tạo/sửa/xóa bài tập tùy chỉnh với 15 preset AI, tách riêng thống kê `reps` và `seconds` (`Plank`, `Dead Hang`), lịch nhiệt tháng căn chuẩn thứ `T2–CN`.
+- **Mô phỏng Kỹ thuật 3D Vector (`src/client/exercise-demo.ts`):** Hình thể khung xương 3D chiếu phối cảnh 60fps trên `<canvas>` (< 30 KB, 100% offline), hỗ trợ kéo xoay 360°, 3 góc nhìn (`3/4`, `Ngang`, `Chính diện`), tốc độ `0.5x / 1x`, đạo cụ (xà đơn, xà kép, ghế tập, tạ đơn) và hướng dẫn nhịp độ + lỗi cần tránh cho toàn bộ 17 bài tập.
+- **Trải nghiệm Tập tại nhà Thực chiến (`src/client/storage.ts`, `src/client/app.ts`):**
+  - **Thư viện 17 bài tập 6 nhóm cơ** & Bài tập tùy chỉnh (tạo/sửa/xóa, tách riêng `reps` và `seconds`).
+  - **Buổi tập mẫu (Workout Templates):** Preset sẵn `Push`, `Pull`, `Chân & Bụng`, `Toàn thân` + tạo routine cá nhân, đánh dấu hoàn thành & chuyển bài 1 chạm.
+  - **Progressive Overload:** Hiển thị kết quả **Buổi trước** ngay dưới PR để vượt ngưỡng.
+  - **Lịch nhiệt tương tác & Rest Day:** Chạm ô ngày xem chi tiết buổi tập và bật/tắt **Ngày nghỉ phục hồi** giúp giữ nguyên Streak không bị reset.
 - **Native iOS (`ios/App/App/`):**
   - `UIApplication.shared.isIdleTimerDisabled = true` + `GlobalWakeLock` giữ màn hình luôn sáng.
   - `AVAudioSession` `.ambient` + `.mixWithOthers` phát `pop_ding.wav` không ngắt nhạc nền Spotify/Apple Music.
   - `PrivacyInfo.xcprivacy` khai báo `CA92.1` (`UserDefaults`) và `C617.1` (`FileTimestamp`).
-  - `@capacitor/local-notifications` thông báo hết giờ nghỉ nền (kèm lưu `restEndsAtMs` qua `@capacitor/preferences`).
-- **Kho Ảnh Riêng Tư (`src/client/photo-vault.ts`):** Chụp trực tiếp trong app và lưu nén hoàn toàn trong `Directory.Data/progress-vault/` (không chạm Photos Album iPhone, không lưu `inlineDataUrl` nặng vào `UserDefaults`), hiển thị Stacked Photo Deck vuốt chuyển 1 tay, sửa ghi chú và Lightbox zoom.
-- **PWA Web Offline (`public/sw.js`):** Cache toàn bộ asset tĩnh cho trình duyệt Safari khi ngoại tuyến.
+  - `@capacitor/local-notifications` thông báo hết giờ nghỉ nền (kèm lưu `restEndsAtMs`).
+- **Kho Ảnh Riêng Tư (`src/client/photo-vault.ts`):** Chụp trực tiếp trong app và lưu nén hoàn toàn trong `Directory.Data/progress-vault/` (không lưu vào Photos Album iPhone), Card Stack vuốt chuyển 1 tay, sửa ghi chú và Lightbox zoom.
+- **PWA Web Offline (`public/sw.js`) & OTA siêu nhẹ (`src/client/ota-updater.ts`):** Bundle `dist/` gọn nhẹ dưới 500 KB (không còn ONNX/WASM), cập nhật OTA tức thì kèm tự động rollback sau 3 giây nếu lỗi.
 
 ## Phát triển & Kiểm thử
 
@@ -24,14 +28,3 @@ npm test            # vitest run
 npm run build       # vite build + tạo dist/version.json
 npm run test:e2e    # Playwright headless mobile audit (375x812 & 430x932)
 ```
-
-## Cập nhật OTA qua GitHub Pages
-
-1. Bật **Settings -> Pages -> Source: GitHub Actions** trên repository GitHub.
-2. Mỗi lần push lên `main`, workflow `.github/workflows/deploy-ota.yml` chạy `typecheck`, `lint`, `test`, `npm run build` và deploy `dist/` kèm `version.json` lên `https://<user>.github.io/<repo>/`.
-3. App iOS mở lên ngay từ local (0ms), kiểm tra nhẹ `version.json` và tự động rollback sau 3 giây nếu bundle OTA lỗi. Các file `.wasm` / `.onnx` trùng SHA-256 sẽ được tái sử dụng từ bản local mà không cần tải lại từ mạng.
-
-## Đóng gói & Cài đặt file `.ipa`
-
-1. Workflow `.github/workflows/build-ipa.yml` tự động đồng bộ `npx cap sync ios`, archive Xcode unsigned Release trên `macos-15` và xuất artifact **`GYM-Count.ipa`**.
-2. Tải artifact `GYM-Count-ios-unsigned` về máy và cài trực tiếp lên iPhone qua **AltStore**, **SideStore**, hoặc ký bằng tài khoản Apple Developer trong **Xcode** (`ios/App/App.xcodeproj`).

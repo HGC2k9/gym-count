@@ -78,5 +78,14 @@ export const ICONS = {
   ),
   pause: svg('<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>', 18),
   play: svg('<polygon points="6 3 20 12 6 21 6 3"/>', 18),
+  cube: svg(
+    '<path d="m21 16-9 5-9-5V8l9-5 9 5Z"/><path d="M3.3 7 12 12l8.7-5"/><path d="M12 22V12"/>',
+    18
+  ),
+  moon: svg('<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>', 16),
+  list: svg(
+    '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>',
+    18
+  ),
   close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>', 20)
 } as const;

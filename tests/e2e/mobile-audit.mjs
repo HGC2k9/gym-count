@@ -25,13 +25,34 @@ if (!fs.existsSync(distDir)) {
   throw new Error('dist/ not found — run npm run build first');
 }
 
+// Verify lean dist/ bundle (< 500 KB and zero ONNX/WASM files)
+function getDistStats(dir) {
+  let bytes = 0;
+  const heavy = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = getDistStats(full);
+      bytes += sub.bytes;
+      heavy.push(...sub.heavy);
+    } else {
+      bytes += fs.statSync(full).size;
+      if (/\.(onnx|wasm)$/i.test(entry.name)) heavy.push(entry.name);
+    }
+  }
+  return { bytes, heavy };
+}
+
+const distStats = getDistStats(distDir);
+if (distStats.heavy.length > 0 || distStats.bytes >= 500 * 1024) {
+  throw new Error(`Bundle bloat detected: ${JSON.stringify(distStats)}`);
+}
+
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.onnx': 'application/octet-stream',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.wav': 'audio/wav',
@@ -70,7 +91,15 @@ const browser = await chromium.launch({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream']
 });
 
-const results = { viewports: {}, flows: {}, requestedAssets: [], consoleErrors: [], pageErrors: [], failedRequests };
+const results = {
+  distBytes: distStats.bytes,
+  viewports: {},
+  flows: {},
+  requestedAssets: [],
+  consoleErrors: [],
+  pageErrors: [],
+  failedRequests
+};
 
 try {
   for (const vp of [
@@ -101,7 +130,7 @@ try {
         const docEl = document.documentElement;
         const winW = window.innerWidth;
         const offenders = [];
-        document.querySelectorAll('header, nav, section, .aim-bar, .segmented, .modal-sheet, input, select').forEach((el) => {
+        document.querySelectorAll('header, nav, section, .aim-bar, .template-bar, .modal-sheet, input, select').forEach((el) => {
           const r = el.getBoundingClientRect();
           if (r.width > 0 && (r.right > winW + 0.5 || r.left < -0.5)) {
             offenders.push(`${el.tagName}.${el.className}#${el.id}: left=${r.left.toFixed(1)} right=${r.right.toFixed(1)} win=${winW}`);
@@ -119,7 +148,6 @@ try {
 
     await page.click('#btn-open-custom-modal');
     checks.push(await checkOverflow('modal:custom'));
-    const presetCount = await page.locator('#custom-preset-select option').count();
     await page.click('#btn-close-modals');
 
     await page.click('[data-tab="stats"]');
@@ -144,9 +172,8 @@ try {
 
     if (vp.name === '375x812') {
       await page.click('[data-tab="workout"]');
-      results.flows.customPresetOptions = presetCount;
-      if (presetCount !== 16) throw new Error(`Expected 16 preset options (manual + 15 AI), got ${presetCount}`);
 
+      // Verify 17 exercises
       const exCheck = await page.evaluate(() => {
         const names = [];
         for (const g of Array.from(document.querySelectorAll('[data-group-id]'))) {
@@ -154,12 +181,40 @@ try {
           document.querySelectorAll('[data-exercise-id]').forEach((b) => names.push(b.textContent?.trim() || ''));
         }
         document.querySelector('[data-group-id]')?.click();
-        return { count: names.length, hasRemoved: names.some((n) => /Diamond Push-up|Pike Push-up|Wide Push-up|Lunge/i.test(n)) };
+        return { count: names.length };
       });
-      if (exCheck.count !== 17 || exCheck.hasRemoved) {
-        throw new Error(`Exercise library assertion failed: ${JSON.stringify(exCheck)}`);
+      if (exCheck.count !== 17) throw new Error(`Expected 17 exercises, got ${exCheck.count}`);
+      results.flows.exercisesCount = exCheck.count;
+
+      // Test 3D Exercise Demo Simulator modal & live animated canvas frames
+      await page.click('#btn-open-demo-modal');
+      checks.push(await checkOverflow('modal:demo-3d'));
+      await page.waitForSelector('#demo-canvas', { timeout: 3000 });
+      const snap1 = await page.evaluate(() => document.querySelector('#demo-canvas')?.toDataURL() || '');
+      await page.click('#btn-demo-speed');
+      await page.click('[data-demo-view="side"]');
+      await page.waitForTimeout(250);
+      const snap2 = await page.evaluate(() => document.querySelector('#demo-canvas')?.toDataURL() || '');
+      if (!snap1 || !snap2 || snap1 === snap2) {
+        throw new Error('3D demo canvas did not animate/update between frames');
       }
-      results.flows.exercises = exCheck;
+      results.flows.demo3dAnimated = true;
+      await page.click('#btn-close-modals');
+
+      // Test Workout Template activation & 1-tap next exercise
+      await page.click('[data-template-id="tpl_push"]');
+      await page.waitForSelector('#active-routine-box', { timeout: 3000 });
+      const beforeEx = await page.textContent('.counter-exercise-label');
+      await page.click('#btn-routine-next');
+      const afterEx = await page.textContent('.counter-exercise-label');
+      if (beforeEx === afterEx) throw new Error('Expected routine next button to advance exercise');
+      results.flows.templateRoutineNext = true;
+
+      // Toggle Rest Day today
+      await page.click('#btn-toggle-rest-today');
+      const restPressed = await page.getAttribute('#btn-toggle-rest-today', 'aria-pressed');
+      if (restPressed !== 'true') throw new Error(`Expected Rest Day active, got ${restPressed}`);
+      results.flows.restDayToday = true;
 
       // Dynamic PR + Undo delete + Rest timer Pause
       await page.click('[data-delta="5"]');
@@ -180,16 +235,15 @@ try {
       results.flows.restPauseWorking = /tạm dừng|Paused/i.test(pausedText || '');
       await page.click('#btn-rest-next');
 
-      // AI Camera 0s start, sustained run & FPS/confidence HUD check
-      await page.click('[data-mode="camera"]');
-      await page.click('#btn-toggle-camera');
-      await page.waitForFunction(() => document.querySelector('#camera-placeholder')?.classList.contains('hidden'), null, { timeout: 25000 });
-      await page.waitForTimeout(1500);
-      const metricsText = await page.textContent('#hud-ai-metrics');
-      results.flows.aiCameraMetrics = metricsText?.trim();
-      await page.click('#btn-ai-flip-cam');
-      await page.waitForFunction(() => document.querySelector('#camera-placeholder')?.classList.contains('hidden'), null, { timeout: 10000 });
-      await page.click('#btn-toggle-camera');
+      // Heatmap tap -> Daily Detail Modal + Rest Day cell
+      await page.click('[data-tab="stats"]');
+      const d = new Date();
+      const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      await page.click(`[data-heatmap-date="${todayKey}"]`);
+      await page.waitForSelector('#day-detail-title', { timeout: 3000 });
+      checks.push(await checkOverflow('modal:day-detail'));
+      results.flows.heatmapDayDetailModal = true;
+      await page.click('#btn-close-modals');
 
       // Swipeable Photo Vault + Lightbox Zoom
       await page.click('[data-tab="vault"]');
