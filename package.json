@@ -1,6 +1,6 @@
 {
   "name": "gym-count",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "description": "GYM Count — 100% Offline-first Workout Tracker & 3D Form Guide for iOS",
@@ -22,11 +22,13 @@
     "@capacitor/haptics": "latest",
     "@capacitor/ios": "latest",
     "@capacitor/local-notifications": "latest",
-    "@capacitor/preferences": "latest"
+    "@capacitor/preferences": "latest",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@capacitor/cli": "latest",
     "@eslint/js": "^10.0.1",
+    "@types/three": "^0.187.0",
     "eslint": "^10.16.0",
     "playwright-core": "^1.65.1",
     "prettier": "^3.10.1",

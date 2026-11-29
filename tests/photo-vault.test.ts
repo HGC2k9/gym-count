@@ -34,7 +34,6 @@ describe('progress photo vault (in-app Directory.Data only)', () => {
         mimeType: 'image/webp',
         ext: 'webp'
       },
-      note: 'Check-in sau buổi đẩy',
       totalRepsThatDay: 145,
       nowMs: 1775800000000,
       fs: mockFs,

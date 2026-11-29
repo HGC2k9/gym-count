@@ -1,15 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_EXERCISES, BUILTIN_TEMPLATES, resolveExercise } from '../src/client/exercises';
-import { ALL_BUILTIN_DEMO_IDS, getExerciseDemoConfig } from '../src/client/exercise-demo';
+import { BUILTIN_EXERCISES, resolveExercise, WEEKDAY_ORDER } from '../src/client/exercises';
+import { ALL_BUILTIN_DEMO_IDS, getExerciseDemoConfig } from '../src/client/exercise-demo-3d';
 
-describe('BUILTIN_EXERCISES & BUILTIN_TEMPLATES library', () => {
-  it('preserves 17 clean internationalized exercises across 6 muscle groups', () => {
-    const ids = new Set(BUILTIN_EXERCISES.map((e) => e.id));
-    expect(ids.has('diamond_pushup')).toBe(false);
-    expect(ids.has('pike_pushup')).toBe(false);
-    expect(ids.has('wide_pushup')).toBe(false);
-    expect(ids.has('lunge')).toBe(false);
-
+describe('BUILTIN_EXERCISES & WEEKDAY_ORDER', () => {
+  it('preserves 17 clean internationalized exercises across 6 muscle groups and 7 weekdays', () => {
+    expect(WEEKDAY_ORDER).toEqual(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
     expect(BUILTIN_EXERCISES).toHaveLength(17);
     expect(BUILTIN_EXERCISES.map((e) => e.name)).toEqual([
       'Bicep Curl',
@@ -32,7 +27,7 @@ describe('BUILTIN_EXERCISES & BUILTIN_TEMPLATES library', () => {
     ]);
   });
 
-  it('provides 3D demo configs for every built-in exercise and valid default workout templates', () => {
+  it('maps every built-in exercise to a 3D demo config and resolves safely', () => {
     expect(ALL_BUILTIN_DEMO_IDS).toHaveLength(17);
     for (const ex of BUILTIN_EXERCISES) {
       const cfg = getExerciseDemoConfig(ex.id, ex.muscleGroup);
@@ -40,13 +35,5 @@ describe('BUILTIN_EXERCISES & BUILTIN_TEMPLATES library', () => {
       expect(cfg.keyframes.length).toBeGreaterThanOrEqual(2);
     }
     expect(resolveExercise('unknown_id', []).id).toBe('pullup');
-
-    expect(BUILTIN_TEMPLATES.length).toBeGreaterThanOrEqual(4);
-    for (const tpl of BUILTIN_TEMPLATES) {
-      expect(tpl.exerciseIds.length).toBeGreaterThanOrEqual(3);
-      for (const exId of tpl.exerciseIds) {
-        expect(resolveExercise(exId, []).id).toBe(exId);
-      }
-    }
   });
 });

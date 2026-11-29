@@ -122,7 +122,6 @@ export function pickLocalImageFile(): Promise<string | null> {
  */
 export async function saveCompressedVaultPhoto(options: {
   compressed: CompressedImageResult;
-  note?: string;
   totalRepsThatDay: number;
   nowMs?: number;
   fs?: VaultFilesystemAdapter;
@@ -149,7 +148,6 @@ export async function saveCompressedVaultPhoto(options: {
     timestamp: nowMs,
     fileName,
     mimeType: options.compressed.mimeType,
-    ...(options.note?.trim() ? { note: options.note.trim() } : {}),
     totalRepsThatDay: options.totalRepsThatDay,
     // Keep Capacitor Preferences (iOS UserDefaults) lean by omitting inlineDataUrl on native platforms
     ...(!isNative ? { inlineDataUrl: options.compressed.dataUrl } : {})
@@ -158,7 +156,6 @@ export async function saveCompressedVaultPhoto(options: {
 
 export async function saveVaultPhoto(options: {
   sourceSrc: string;
-  note?: string;
   totalRepsThatDay: number;
   nowMs?: number;
   fs?: VaultFilesystemAdapter;
@@ -167,7 +164,6 @@ export async function saveVaultPhoto(options: {
   const compressed = await compressImageFromSrc(options.sourceSrc);
   return saveCompressedVaultPhoto({
     compressed,
-    note: options.note,
     totalRepsThatDay: options.totalRepsThatDay,
     nowMs: options.nowMs,
     fs: options.fs,

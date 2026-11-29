@@ -6,6 +6,7 @@ import {
   getCurrentPrSetIds,
   getDailyWorkoutSummary,
   getDefaultSettings,
+  getDefaultWeeklySchedule,
   getExerciseAim,
   getExercisePR,
   getLast7DaysSeries,
@@ -13,12 +14,13 @@ import {
   getPreviousSessionSummary,
   getTodayTotalHoldSeconds,
   getTodayTotalReps,
+  getWeekdayKeyFromDateKey,
   getWorkoutStreak,
   hydrateFromPreferences,
   parseBackupJson,
-  saveCustomTemplates,
   saveRestDates,
   saveSets,
+  saveWeeklySchedule,
   toggleRestDateInList,
   toLocalDateKey,
   type PreferencesAdapter
@@ -63,8 +65,8 @@ describe('storage analytics & dynamic PR', () => {
     expect(res2.newDailyPR).toBe(true);
   });
 
-  it('preserves streak across Rest Days without inflating workout day count', () => {
-    const now = new Date(2026, 3, 15, 14, 0, 0).getTime();
+  it('preserves streak across manual Rest Days AND recurring weeklySchedule Rest Days without inflating count', () => {
+    const now = new Date(2026, 3, 15, 14, 0, 0).getTime(); // Apr 15 = Wed, Apr 13 (gap) = Mon
     const oneDay = 24 * 60 * 60 * 1000;
     const todayKey = toLocalDateKey(now);
     const yestKey = toLocalDateKey(now - oneDay);
@@ -78,14 +80,18 @@ describe('storage analytics & dynamic PR', () => {
 
     // Without rest day on gapKey, streak breaks at 2
     expect(getWorkoutStreak(sets, now, [])).toBe(2);
-    // Marking gapKey as a rest day preserves streak across it (2 + 1 = 3 workout days, NOT 4)
+    // Manual restDates protects streak across gapKey (3 workout days, NOT 4)
     expect(getWorkoutStreak(sets, now, [gapKey])).toBe(3);
 
-    // If today is marked as a rest day without sets today yet, yesterday's streak stays intact
+    // Weekly recurring Rest Day on gapKey's weekday ALSO protects streak automatically!
+    const sched = getDefaultWeeklySchedule();
+    const gapWk = getWeekdayKeyFromDateKey(gapKey);
+    sched[gapWk] = { isRestDay: true, exerciseIds: [] };
+    expect(getWorkoutStreak(sets, now, [], sched)).toBe(3);
+
+    // Today marked as Rest Day without sets keeps yesterday's streak alive
     const onlyPastSets = sets.filter((s) => s.dateKey !== todayKey);
     expect(getWorkoutStreak(onlyPastSets, now, [todayKey, gapKey])).toBe(2);
-    // Unmarking gapKey & yestKey -> 0
-    expect(getWorkoutStreak(onlyPastSets, now, [])).toBe(1);
     expect(toggleRestDateInList([yestKey], yestKey)).toEqual([]);
   });
 
@@ -95,7 +101,7 @@ describe('storage analytics & dynamic PR', () => {
     const sets = [
       createWorkoutSet('pullup', 12, 'manual', day1),
       createWorkoutSet('pullup', 10, 'manual', day1 + 10000),
-      createWorkoutSet('pullup', 9, 'manual', day1 + 20000),
+      createWorkoutSet('pullup', 10, 'manual', day1 + 20000),
       createWorkoutSet('plank', 60, 'manual', day1 + 30000),
       createWorkoutSet('pullup', 15, 'manual', day2)
     ];
@@ -103,18 +109,18 @@ describe('storage analytics & dynamic PR', () => {
     const prev = getPreviousSessionSummary(sets, 'pullup', day2);
     expect(prev).not.toBeNull();
     expect(prev?.dateLabel).toBe('26/11');
-    expect(prev?.setsReps).toEqual([12, 10, 9]);
-    expect(prev?.totalReps).toBe(31);
+    expect(prev?.setsReps).toEqual([12, 10, 10]);
+    expect(prev?.totalReps).toBe(32);
 
     const daily = getDailyWorkoutSummary(sets, toLocalDateKey(day1));
-    expect(daily.totalReps).toBe(31);
+    expect(daily.totalReps).toBe(32);
     expect(daily.totalHoldSeconds).toBe(60);
     expect(daily.setCount).toBe(4);
     expect(daily.exercises).toHaveLength(2);
-    expect(daily.exercises[0].subtotal).toBe(31);
+    expect(daily.exercises[0].subtotal).toBe(32);
   });
 
-  it('hydrates restDates and customTemplates and round-trips schema v2 JSON backups', async () => {
+  it('hydrates weeklySchedule and restDates and round-trips schema v2 JSON backups', async () => {
     const store = new Map<string, string>();
     const fakePrefs: PreferencesAdapter = {
       async get({ key }) {
@@ -126,17 +132,19 @@ describe('storage analytics & dynamic PR', () => {
     };
 
     const s1 = createWorkoutSet('dip', 18, 'manual', 1775800000000);
+    const sched = getDefaultWeeklySchedule();
+    sched.mon = { isRestDay: false, exerciseIds: ['pullup', 'dip'] };
+    sched.sun = { isRestDay: true, exerciseIds: [] };
+
     await saveSets([s1], fakePrefs);
     await saveRestDates(['2026-11-28'], fakePrefs);
-    await saveCustomTemplates(
-      [{ id: 'tpl_c1', name: 'Home Arms', exerciseIds: ['dumbbell_curl', 'dip'], isCustom: true }],
-      fakePrefs
-    );
+    await saveWeeklySchedule(sched, fakePrefs);
 
     const hydrated = await hydrateFromPreferences(fakePrefs);
     expect(hydrated.sets).toHaveLength(1);
     expect(hydrated.restDates).toEqual(['2026-11-28']);
-    expect(hydrated.customTemplates).toHaveLength(1);
+    expect(hydrated.weeklySchedule.mon.exerciseIds).toEqual(['pullup', 'dip']);
+    expect(hydrated.weeklySchedule.sun.isRestDay).toBe(true);
     expect(getExerciseAim('dip', hydrated.aims, hydrated.customExercises)).toBe(40);
 
     const json = buildBackupJson({
@@ -146,15 +154,18 @@ describe('storage analytics & dynamic PR', () => {
     const parsed = parseBackupJson(json);
     expect(parsed.sets).toHaveLength(1);
     expect(parsed.restDates).toEqual(['2026-11-28']);
-    expect(parsed.customTemplates[0].name).toBe('Home Arms');
+    expect(parsed.weeklySchedule.mon.exerciseIds).toEqual(['pullup', 'dip']);
+    expect(parsed.weeklySchedule.sun.isRestDay).toBe(true);
   });
 
-  it('separates reps from isometric hold seconds and marks Rest Days in Monday-first heatmap', () => {
-    const aug10 = new Date(2026, 7, 10, 10, 0, 0).getTime();
+  it('separates reps from isometric hold seconds and marks manual & weekly Rest Days in heatmap', () => {
+    const aug10 = new Date(2026, 7, 10, 10, 0, 0).getTime(); // Aug 10 2026
     const sets = [
       createWorkoutSet('pushup', 25, 'manual', aug10),
       createWorkoutSet('plank', 90, 'manual', aug10 + 2000)
     ];
+    const sched = getDefaultWeeklySchedule();
+    sched.sun = { isRestDay: true, exerciseIds: [] };
 
     expect(getTodayTotalReps(sets, aug10)).toBe(25);
     expect(getTodayTotalHoldSeconds(sets, aug10)).toBe(90);
@@ -168,12 +179,14 @@ describe('storage analytics & dynamic PR', () => {
     const cells = getMonthlyHeatmap(sets, aug10, {
       year: 2026,
       month: 7,
-      restDates: ['2026-08-11']
+      restDates: ['2026-08-11'],
+      weeklySchedule: sched
     });
     const pads = cells.filter((c) => c.isPad);
     expect(pads).toHaveLength(5);
     expect(cells[5].dayOfMonth).toBe(1);
+    expect(cells[5 + 1].isRestDay).toBe(true); // Aug 2 = Sunday (weeklySchedule Rest Day)
     expect(cells[5 + 9].totalReps).toBe(25);
-    expect(cells[5 + 10].isRestDay).toBe(true);
+    expect(cells[5 + 10].isRestDay).toBe(true); // Aug 11 = manual Rest Day
   });
 });

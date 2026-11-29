@@ -41,19 +41,19 @@ export interface ProgressPhotoEntry {
   timestamp: number;
   fileName: string;
   mimeType: string;
-  note?: string;
   totalRepsThatDay: number;
   /** Inline compressed fallback for non-native Web / JSON export portability */
   inlineDataUrl?: string;
 }
 
-export interface WorkoutTemplate {
-  id: string;
-  name: string;
-  nameEn?: string;
+export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface WeekdayPlan {
+  isRestDay: boolean;
   exerciseIds: string[];
-  isCustom: boolean;
 }
+
+export type WeeklySchedule = Record<WeekdayKey, WeekdayPlan>;
 
 export type AppLanguage = 'vi' | 'en';
 
@@ -95,5 +95,5 @@ export interface BackupPayload {
   settings: AppSettings;
   photos: ProgressPhotoEntry[];
   restDates?: string[];
-  customTemplates?: WorkoutTemplate[];
+  weeklySchedule?: WeeklySchedule;
 }

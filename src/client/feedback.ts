@@ -47,12 +47,20 @@ export async function playRepFeedback(options: {
   haptics: boolean;
   kind?: 'rep' | 'save' | 'pr';
 }): Promise<void> {
+  const kind = options.kind ?? 'rep';
   if (options.sound) {
-    void playPopDing();
+    if (kind === 'rep') {
+      void playSoftTick();
+    } else if (kind === 'pr') {
+      void playPopDing();
+      void playPrCelebrationChime();
+    } else {
+      void playPopDing();
+    }
   }
   if (options.haptics) {
     try {
-      if (options.kind === 'save' || options.kind === 'pr') {
+      if (kind === 'save' || kind === 'pr') {
         await Haptics.notification({ type: NotificationType.Success });
       } else {
         await Haptics.impact({ style: ImpactStyle.Medium });
@@ -69,6 +77,53 @@ export async function playTapHaptic(enabled: boolean): Promise<void> {
     await Haptics.impact({ style: ImpactStyle.Light });
   } catch {
     // Ignore on web
+  }
+}
+
+function playSoftTick(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.025);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  } catch {
+    // Ignore audio context edge failure
+  }
+}
+
+function playPrCelebrationChime(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const notes = [1046.5, 1318.5, 1568.0]; // C6 - E6 - G6 major triad
+    notes.forEach((freq, idx) => {
+      const t0 = ctx.currentTime + 0.08 + idx * 0.075;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.14, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+  } catch {
+    // Ignore audio context edge failure
   }
 }
 

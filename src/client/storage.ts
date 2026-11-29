@@ -1,5 +1,5 @@
 import { Preferences } from '@capacitor/preferences';
-import { resolveExercise } from './exercises';
+import { resolveExercise, WEEKDAY_ORDER } from './exercises';
 import type {
   AppLanguage,
   AppSettings,
@@ -9,8 +9,10 @@ import type {
   HeatmapDay,
   ProgressPhotoEntry,
   TrackingType,
-  WorkoutSet,
-  WorkoutTemplate
+  WeekdayKey,
+  WeekdayPlan,
+  WeeklySchedule,
+  WorkoutSet
 } from './types';
 
 export const STORAGE_KEYS = {
@@ -21,7 +23,7 @@ export const STORAGE_KEYS = {
   SETTINGS: 'gymcount.settings.v1',
   REST_ENDS_AT: 'gymcount.rest_ends_at.v1',
   REST_DATES: 'gymcount.rest_dates.v1',
-  CUSTOM_TEMPLATES: 'gymcount.custom_templates.v1'
+  WEEKLY_SCHEDULE: 'gymcount.weekly_schedule.v1'
 } as const;
 
 export interface PreferencesAdapter {
@@ -36,7 +38,32 @@ export interface PersistedState {
   photos: ProgressPhotoEntry[];
   settings: AppSettings;
   restDates: string[];
-  customTemplates: WorkoutTemplate[];
+  weeklySchedule: WeeklySchedule;
+}
+
+export function getDefaultWeeklySchedule(): WeeklySchedule {
+  return {
+    mon: { isRestDay: false, exerciseIds: [] },
+    tue: { isRestDay: false, exerciseIds: [] },
+    wed: { isRestDay: false, exerciseIds: [] },
+    thu: { isRestDay: false, exerciseIds: [] },
+    fri: { isRestDay: false, exerciseIds: [] },
+    sat: { isRestDay: false, exerciseIds: [] },
+    sun: { isRestDay: false, exerciseIds: [] }
+  };
+}
+
+export function getWeekdayKeyFromTimestamp(ts = Date.now()): WeekdayKey {
+  const dow = new Date(ts).getDay(); // 0=Sun, 1=Mon..6=Sat
+  const map: readonly WeekdayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  return map[dow] ?? 'mon';
+}
+
+export function getWeekdayKeyFromDateKey(dateKey: string): WeekdayKey {
+  const [y, m, d] = dateKey.split('-').map((v) => Number.parseInt(v, 10));
+  if (!y || !m || !d) return 'mon';
+  const dt = new Date(y, m - 1, d, 12, 0, 0);
+  return getWeekdayKeyFromTimestamp(dt.getTime());
 }
 
 export function getDefaultSettings(): AppSettings {
@@ -126,7 +153,6 @@ function sanitizePhotos(raw: unknown): ProgressPhotoEntry[] {
       timestamp: p.timestamp,
       fileName: p.fileName,
       mimeType: p.mimeType,
-      ...(p.note ? { note: p.note } : {}),
       totalRepsThatDay: p.totalRepsThatDay,
       ...(p.inlineDataUrl ? { inlineDataUrl: p.inlineDataUrl } : {})
     }));
@@ -138,27 +164,23 @@ function sanitizeRestDates(raw: unknown): string[] {
   return Array.from(new Set(valid)).sort();
 }
 
-function sanitizeTemplates(raw: unknown): WorkoutTemplate[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (tpl): tpl is WorkoutTemplate =>
-        Boolean(
-          tpl &&
-            typeof tpl === 'object' &&
-            typeof (tpl as WorkoutTemplate).id === 'string' &&
-            typeof (tpl as WorkoutTemplate).name === 'string' &&
-            Array.isArray((tpl as WorkoutTemplate).exerciseIds)
-        )
-    )
-    .map((tpl) => ({
-      id: tpl.id,
-      name: tpl.name,
-      ...(tpl.nameEn ? { nameEn: tpl.nameEn } : {}),
-      exerciseIds: tpl.exerciseIds.filter((id): id is string => typeof id === 'string'),
-      isCustom: true
-    }))
-    .filter((tpl) => tpl.exerciseIds.length > 0);
+function sanitizeWeeklySchedule(raw: unknown): WeeklySchedule {
+  const def = getDefaultWeeklySchedule();
+  if (!raw || typeof raw !== 'object') return def;
+  const obj = raw as Record<string, Partial<WeekdayPlan> | undefined>;
+  const out: WeeklySchedule = { ...def };
+  for (const key of WEEKDAY_ORDER) {
+    const day = obj[key];
+    if (day && typeof day === 'object') {
+      out[key] = {
+        isRestDay: Boolean(day.isRestDay),
+        exerciseIds: Array.isArray(day.exerciseIds)
+          ? Array.from(new Set(day.exerciseIds.filter((id): id is string => typeof id === 'string')))
+          : []
+      };
+    }
+  }
+  return out;
 }
 
 function sanitizeCustomExercises(raw: unknown): ExerciseDefinition[] {
@@ -212,8 +234,8 @@ export function loadSyncSnapshot(): PersistedState {
   const aims = safeParse<Record<string, number>>(readLocalCache(STORAGE_KEYS.AIMS), {});
   const photos = sanitizePhotos(safeParse<unknown>(readLocalCache(STORAGE_KEYS.PHOTOS), []));
   const restDates = sanitizeRestDates(safeParse<unknown>(readLocalCache(STORAGE_KEYS.REST_DATES), []));
-  const customTemplates = sanitizeTemplates(
-    safeParse<unknown>(readLocalCache(STORAGE_KEYS.CUSTOM_TEMPLATES), [])
+  const weeklySchedule = sanitizeWeeklySchedule(
+    safeParse<unknown>(readLocalCache(STORAGE_KEYS.WEEKLY_SCHEDULE), {})
   );
   const savedSettings = safeParse<Partial<AppSettings>>(
     readLocalCache(STORAGE_KEYS.SETTINGS),
@@ -225,7 +247,7 @@ export function loadSyncSnapshot(): PersistedState {
     aims: aims && typeof aims === 'object' ? aims : {},
     photos,
     restDates,
-    customTemplates,
+    weeklySchedule,
     settings: mergeSettings(defaults, savedSettings)
   };
 }
@@ -236,14 +258,14 @@ export async function hydrateFromPreferences(
 ): Promise<PersistedState> {
   const sync = loadSyncSnapshot();
   try {
-    const [setsRes, exRes, aimsRes, photosRes, settingsRes, restDatesRes, templatesRes] = await Promise.all([
+    const [setsRes, exRes, aimsRes, photosRes, settingsRes, restDatesRes, schedRes] = await Promise.all([
       prefs.get({ key: STORAGE_KEYS.SETS }),
       prefs.get({ key: STORAGE_KEYS.CUSTOM_EXERCISES }),
       prefs.get({ key: STORAGE_KEYS.AIMS }),
       prefs.get({ key: STORAGE_KEYS.PHOTOS }),
       prefs.get({ key: STORAGE_KEYS.SETTINGS }),
       prefs.get({ key: STORAGE_KEYS.REST_DATES }),
-      prefs.get({ key: STORAGE_KEYS.CUSTOM_TEMPLATES })
+      prefs.get({ key: STORAGE_KEYS.WEEKLY_SCHEDULE })
     ]);
 
     const sets = setsRes.value ? sanitizeSets(safeParse<unknown>(setsRes.value, sync.sets)) : sync.sets;
@@ -257,9 +279,9 @@ export async function hydrateFromPreferences(
     const restDates = restDatesRes.value
       ? sanitizeRestDates(safeParse<unknown>(restDatesRes.value, sync.restDates))
       : sync.restDates;
-    const customTemplates = templatesRes.value
-      ? sanitizeTemplates(safeParse<unknown>(templatesRes.value, sync.customTemplates))
-      : sync.customTemplates;
+    const weeklySchedule = schedRes.value
+      ? sanitizeWeeklySchedule(safeParse<unknown>(schedRes.value, sync.weeklySchedule))
+      : sync.weeklySchedule;
     const savedSettings = settingsRes.value
       ? safeParse<Partial<AppSettings>>(settingsRes.value, {})
       : {};
@@ -271,7 +293,7 @@ export async function hydrateFromPreferences(
       aims: aims && typeof aims === 'object' ? aims : {},
       photos,
       restDates,
-      customTemplates,
+      weeklySchedule,
       settings: mergeSettings(defaults, sync.settings, savedSettings)
     };
 
@@ -281,7 +303,7 @@ export async function hydrateFromPreferences(
     writeLocalCache(STORAGE_KEYS.PHOTOS, JSON.stringify(state.photos));
     writeLocalCache(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
     writeLocalCache(STORAGE_KEYS.REST_DATES, JSON.stringify(state.restDates));
-    writeLocalCache(STORAGE_KEYS.CUSTOM_TEMPLATES, JSON.stringify(state.customTemplates));
+    writeLocalCache(STORAGE_KEYS.WEEKLY_SCHEDULE, JSON.stringify(state.weeklySchedule));
     return state;
   } catch {
     return sync;
@@ -340,11 +362,11 @@ export async function saveRestDates(
   await persistKey(STORAGE_KEYS.REST_DATES, sanitizeRestDates(restDates), prefs);
 }
 
-export async function saveCustomTemplates(
-  templates: WorkoutTemplate[],
+export async function saveWeeklySchedule(
+  schedule: WeeklySchedule,
   prefs: PreferencesAdapter = Preferences
 ): Promise<void> {
-  await persistKey(STORAGE_KEYS.CUSTOM_TEMPLATES, sanitizeTemplates(templates), prefs);
+  await persistKey(STORAGE_KEYS.WEEKLY_SCHEDULE, sanitizeWeeklySchedule(schedule), prefs);
 }
 
 export function toggleRestDateInList(restDates: readonly string[], dateKey: string): string[] {
@@ -352,6 +374,17 @@ export function toggleRestDateInList(restDates: readonly string[], dateKey: stri
   if (next.has(dateKey)) next.delete(dateKey);
   else next.add(dateKey);
   return Array.from(next).sort();
+}
+
+export function isRecoveryRestDay(
+  dateKey: string,
+  restDates: readonly string[] = [],
+  weeklySchedule?: WeeklySchedule
+): boolean {
+  if (restDates.includes(dateKey)) return true;
+  if (!weeklySchedule) return false;
+  const wk = getWeekdayKeyFromDateKey(dateKey);
+  return Boolean(weeklySchedule[wk]?.isRestDay);
 }
 
 export function loadPersistedRestEndsAt(): number | null {
@@ -376,13 +409,14 @@ export async function saveRestEndsAt(
 
 export async function clearAllAppData(prefs: PreferencesAdapter = Preferences): Promise<void> {
   const defaults = getDefaultSettings();
+  const emptySchedule = getDefaultWeeklySchedule();
   await Promise.all([
     persistKey(STORAGE_KEYS.SETS, [], prefs),
     persistKey(STORAGE_KEYS.CUSTOM_EXERCISES, [], prefs),
     persistKey(STORAGE_KEYS.AIMS, {}, prefs),
     persistKey(STORAGE_KEYS.PHOTOS, [], prefs),
     persistKey(STORAGE_KEYS.REST_DATES, [], prefs),
-    persistKey(STORAGE_KEYS.CUSTOM_TEMPLATES, [], prefs),
+    persistKey(STORAGE_KEYS.WEEKLY_SCHEDULE, emptySchedule, prefs),
     persistKey(STORAGE_KEYS.SETTINGS, defaults, prefs),
     saveRestEndsAt(null, prefs)
   ]);
@@ -597,33 +631,34 @@ export function evaluateNewSetPR(
 
 /**
  * Consecutive workout days ending today (or yesterday if not logged today yet).
- * Designated Rest Days preserve the streak without adding extra days to the count.
+ * Both manual Rest Days and recurring weeklySchedule Rest Days preserve Streak without inflating count.
  */
 export function getWorkoutStreak(
   sets: readonly WorkoutSet[],
   nowMs = Date.now(),
-  restDates: readonly string[] = []
+  restDates: readonly string[] = [],
+  weeklySchedule?: WeeklySchedule
 ): number {
   if (sets.length === 0) return 0;
   const activeDays = new Set(sets.map((s) => s.dateKey));
-  const restSet = new Set(restDates);
   const d = new Date(nowMs);
   d.setHours(12, 0, 0, 0);
 
   const todayKey = toLocalDateKey(d.getTime());
-  if (!activeDays.has(todayKey) && !restSet.has(todayKey)) {
+  if (!activeDays.has(todayKey) && !isRecoveryRestDay(todayKey, restDates, weeklySchedule)) {
     d.setDate(d.getDate() - 1);
     const yesterdayKey = toLocalDateKey(d.getTime());
-    if (!activeDays.has(yesterdayKey) && !restSet.has(yesterdayKey)) return 0;
+    if (!activeDays.has(yesterdayKey) && !isRecoveryRestDay(yesterdayKey, restDates, weeklySchedule)) {
+      return 0;
+    }
   }
 
   let streak = 0;
-  // Cap scan at 3650 days (~10 years) for safety
   for (let i = 0; i < 3650; i += 1) {
     const key = toLocalDateKey(d.getTime());
     if (activeDays.has(key)) {
       streak += 1;
-    } else if (!restSet.has(key)) {
+    } else if (!isRecoveryRestDay(key, restDates, weeklySchedule)) {
       break;
     }
     d.setDate(d.getDate() - 1);
@@ -638,6 +673,7 @@ export interface HeatmapOptions {
   customExercises?: readonly ExerciseDefinition[];
   trackingType?: TrackingType;
   restDates?: readonly string[];
+  weeklySchedule?: WeeklySchedule;
 }
 
 /** Generate Monday-first (T2–CN) calendar heatmap cells for a given month with leading pad cells. */
@@ -654,7 +690,7 @@ export function getMonthlyHeatmap(
   const leadingPads = (firstDow + 6) % 7; // Mon=0..Sun=6
   const customEx = options.customExercises ?? [];
   const targetType = options.trackingType ?? 'reps';
-  const restSet = new Set(options.restDates ?? []);
+  const restList = options.restDates ?? [];
 
   const totals = new Map<string, number>();
   for (const s of sets) {
@@ -683,12 +719,13 @@ export function getMonthlyHeatmap(
             : totalReps < 120
               ? 3
               : 4;
+    const isRest = isRecoveryRestDay(key, restList, options.weeklySchedule);
     cells.push({
       dateKey: key,
       dayOfMonth: day,
       totalReps,
       level,
-      ...(restSet.has(key) ? { isRestDay: true } : {})
+      ...(isRest ? { isRestDay: true } : {})
     });
   }
   return cells;
@@ -755,7 +792,7 @@ export function buildBackupJson(state: PersistedState): string {
     settings: state.settings,
     photos: state.photos,
     restDates: state.restDates,
-    customTemplates: state.customTemplates
+    weeklySchedule: state.weeklySchedule
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -773,7 +810,7 @@ export function parseBackupJson(raw: string): PersistedState {
     aims: parsed.aims && typeof parsed.aims === 'object' ? parsed.aims : {},
     photos: sanitizePhotos(parsed.photos),
     restDates: sanitizeRestDates(parsed.restDates),
-    customTemplates: sanitizeTemplates(parsed.customTemplates),
+    weeklySchedule: sanitizeWeeklySchedule(parsed.weeklySchedule),
     settings: mergeSettings(defaults, parsed.settings ?? {})
   };
 }

@@ -1,22 +1,19 @@
 # GYM Count
 
-Ứng dụng đếm reps, theo dõi hiệp tập tại nhà và mô phỏng kỹ thuật 3D cho iOS (**Capacitor iOS + TypeScript, 100% Offline-first**), tích hợp Kho Ảnh riêng tư dạng Card Stack, bảo vệ Streak ngày nghỉ phục hồi và tự động cập nhật OTA siêu gọn nhẹ qua GitHub Pages.
+Ứng dụng đếm reps, quản lý lịch tập tại nhà theo thứ và hướng dẫn động tác bằng mô hình **3D Khối Cơ Bắp Three.js** dành cho iOS (**Capacitor iOS + TypeScript, 100% Offline-first**).
 
 ## Kiến trúc chính
 
-- **Mô phỏng Kỹ thuật 3D Vector (`src/client/exercise-demo.ts`):** Hình thể khung xương 3D chiếu phối cảnh 60fps trên `<canvas>` (< 30 KB, 100% offline), hỗ trợ kéo xoay 360°, 3 góc nhìn (`3/4`, `Ngang`, `Chính diện`), tốc độ `0.5x / 1x`, đạo cụ (xà đơn, xà kép, ghế tập, tạ đơn) và hướng dẫn nhịp độ + lỗi cần tránh cho toàn bộ 17 bài tập.
-- **Trải nghiệm Tập tại nhà Thực chiến (`src/client/storage.ts`, `src/client/app.ts`):**
-  - **Thư viện 17 bài tập 6 nhóm cơ** & Bài tập tùy chỉnh (tạo/sửa/xóa, tách riêng `reps` và `seconds`).
-  - **Buổi tập mẫu (Workout Templates):** Preset sẵn `Push`, `Pull`, `Chân & Bụng`, `Toàn thân` + tạo routine cá nhân, đánh dấu hoàn thành & chuyển bài 1 chạm.
-  - **Progressive Overload:** Hiển thị kết quả **Buổi trước** ngay dưới PR để vượt ngưỡng.
-  - **Lịch nhiệt tương tác & Rest Day:** Chạm ô ngày xem chi tiết buổi tập và bật/tắt **Ngày nghỉ phục hồi** giúp giữ nguyên Streak không bị reset.
-- **Native iOS (`ios/App/App/`):**
-  - `UIApplication.shared.isIdleTimerDisabled = true` + `GlobalWakeLock` giữ màn hình luôn sáng.
-  - `AVAudioSession` `.ambient` + `.mixWithOthers` phát `pop_ding.wav` không ngắt nhạc nền Spotify/Apple Music.
-  - `PrivacyInfo.xcprivacy` khai báo `CA92.1` (`UserDefaults`) và `C617.1` (`FileTimestamp`).
-  - `@capacitor/local-notifications` thông báo hết giờ nghỉ nền (kèm lưu `restEndsAtMs`).
-- **Kho Ảnh Riêng Tư (`src/client/photo-vault.ts`):** Chụp trực tiếp trong app và lưu nén hoàn toàn trong `Directory.Data/progress-vault/` (không lưu vào Photos Album iPhone), Card Stack vuốt chuyển 1 tay, sửa ghi chú và Lightbox zoom.
-- **PWA Web Offline (`public/sw.js`) & OTA siêu nhẹ (`src/client/ota-updater.ts`):** Bundle `dist/` gọn nhẹ dưới 500 KB (không còn ONNX/WASM), cập nhật OTA tức thì kèm tự động rollback sau 3 giây nếu lỗi.
+- **Mô hình 3D Khối Cơ Bắp (`src/client/exercise-demo-3d.ts`):** Dựng hình thể 3D giải phẫu có khối (Three.js core, ánh sáng studio 3 điểm, phát sáng nhóm cơ chính + đạo cụ xà đơn, xà kép, ghế tập, tạ đơn) chạy 60fps 100% offline cho toàn bộ **17 bài tập built-in**; hỗ trợ xoay 360°, chuyển góc `3/4 / Ngang / Chính diện`, tốc độ `0.5x / 1x` và tạm dừng.
+- **Lịch tập theo Thứ & Bảo vệ Streak (`src/client/storage.ts`, `src/client/app.ts`):**
+  - Cài đặt **Lịch tuần (`T2` → `CN`)** với danh sách bài tập từng ngày hoặc chế độ **Ngày nghỉ phục hồi (Rest Day)**.
+  - Thẻ **Lịch hôm nay** ở đầu tab Tập luyện giúp chuyển bài 1 chạm kèm dấu check hoàn thành; **getWorkoutStreak()** tự động giữ nguyên chuỗi qua cả Rest Day theo lịch lẫn Rest Day đánh dấu tay.
+  - Hiển thị **Buổi trước (Progressive Overload)** ngay trên khu vực đếm chính và **Chi tiết ngày** khi chạm vào bất kỳ ô nào trên Lịch nhiệt.
+- **Kho Ảnh Riêng Tư tối giản (`src/client/photo-vault.ts`):** Lưu nội bộ trong `Directory.Data/progress-vault/` (không lưu Photos Album iPhone), giao diện Card Stack vuốt chuyển 1 tay, so sánh Trước – Sau và phóng to toàn màn hình.
+- **Native iOS & Âm thanh đa tầng (`ios/App/App/`, `src/client/feedback.ts`):**
+  - `UIApplication.shared.isIdleTimerDisabled = true` + `AVAudioSession` `.ambient` (`.mixWithOthers`).
+  - Âm thanh tách bạch: tick nhẹ khi bấm `+1/+5/+10`, `pop_ding.wav` khi lưu hiệp/hết giờ nghỉ và hợp âm chime khi phá PR.
+  - `PrivacyInfo.xcprivacy` (`CA92.1`, `C617.1`), PWA `public/sw.js` & OTA siêu gọn qua GitHub Pages.
 
 ## Phát triển & Kiểm thử
 

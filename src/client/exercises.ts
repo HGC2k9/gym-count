@@ -1,4 +1,6 @@
-import type { ExerciseDefinition, MuscleGroupId, MuscleGroupMeta, WorkoutTemplate } from './types';
+import type { ExerciseDefinition, MuscleGroupId, MuscleGroupMeta, WeekdayKey } from './types';
+
+export const WEEKDAY_ORDER: readonly WeekdayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 export const MUSCLE_GROUPS: readonly MuscleGroupMeta[] = [
   { id: 'back', name: 'Back', shortName: 'Back' },
@@ -172,37 +174,6 @@ export const BUILTIN_EXERCISES: readonly ExerciseDefinition[] = [
     muscleGroup: 'legs_core',
     trackingType: 'hold',
     defaultAim: 120,
-    isCustom: false
-  }
-];
-
-export const BUILTIN_TEMPLATES: readonly WorkoutTemplate[] = [
-  {
-    id: 'tpl_push',
-    name: 'Đẩy (Push)',
-    nameEn: 'Push',
-    exerciseIds: ['pushup', 'dip', 'shoulder_press', 'lateral_raise', 'overhead_tricep'],
-    isCustom: false
-  },
-  {
-    id: 'tpl_pull',
-    name: 'Kéo (Pull)',
-    nameEn: 'Pull',
-    exerciseIds: ['pullup', 'chinup', 'dumbbell_row', 'dumbbell_curl', 'hammer_curl'],
-    isCustom: false
-  },
-  {
-    id: 'tpl_legs_core',
-    name: 'Chân & Bụng',
-    nameEn: 'Legs & Core',
-    exerciseIds: ['squat', 'situp', 'plank', 'dead_hang'],
-    isCustom: false
-  },
-  {
-    id: 'tpl_full_body',
-    name: 'Toàn thân (Full Body)',
-    nameEn: 'Full Body',
-    exerciseIds: ['pullup', 'pushup', 'squat', 'shoulder_press', 'plank'],
     isCustom: false
   }
 ];

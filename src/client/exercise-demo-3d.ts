@@ -1,3 +1,22 @@
+import {
+  AmbientLight,
+  BoxGeometry,
+  CapsuleGeometry,
+  Color,
+  CylinderGeometry,
+  DirectionalLight,
+  GridHelper,
+  Group,
+  Mesh,
+  MeshStandardMaterial,
+  PerspectiveCamera,
+  PointLight,
+  Quaternion,
+  Scene,
+  SphereGeometry,
+  Vector3,
+  WebGLRenderer
+} from 'three';
 import type { AppLanguage, MuscleGroupId } from './types';
 
 export type JointName =
@@ -21,6 +40,7 @@ export type Vec3 = readonly [number, number, number];
 export type SkeletonPose = Record<JointName, Vec3>;
 export type DemoViewPreset = 'three_quarter' | 'side' | 'front';
 export type DemoPropType = 'floor' | 'bar' | 'dip_bars' | 'bench';
+export type MuscleZone = 'chest' | 'lats' | 'biceps' | 'triceps' | 'shoulders' | 'forearms' | 'core' | 'legs';
 
 export interface DemoKeyframe {
   t: number;
@@ -40,28 +60,10 @@ export interface ExerciseDemoConfig {
   singleRightDumbbell?: boolean;
   cycleMs: number;
   centerY: number;
-  highlightJoints: readonly JointName[];
+  highlightMuscles: readonly MuscleZone[];
   keyframes: readonly DemoKeyframe[];
   cues: Record<AppLanguage, LocalizedCues>;
 }
-
-export const SKELETON_BONES: readonly [JointName, JointName][] = [
-  ['head', 'neck'],
-  ['neck', 'spine'],
-  ['neck', 'lShoulder'],
-  ['neck', 'rShoulder'],
-  ['lShoulder', 'lElbow'],
-  ['rShoulder', 'rElbow'],
-  ['lElbow', 'lWrist'],
-  ['rElbow', 'rWrist'],
-  ['spine', 'lHip'],
-  ['spine', 'rHip'],
-  ['lHip', 'rHip'],
-  ['lHip', 'lKnee'],
-  ['rHip', 'rKnee'],
-  ['lKnee', 'lAnkle'],
-  ['rKnee', 'rAnkle']
-];
 
 const BASE_STANDING: SkeletonPose = {
   head: [0, 1.66, 0.02],
@@ -140,23 +142,22 @@ function pronePose(
 }
 
 function pullPose(liftY: number, gripX: number, elbowX: number, elbowY: number, elbowZ: number): SkeletonPose {
-  const shift = liftY;
   return p({
-    head: [0, 1.56 + shift, 0.03],
-    neck: [0, 1.38 + shift, 0.01],
-    spine: [0, 1.12 + shift, 0],
-    lShoulder: [-0.21, 1.35 + shift, 0],
-    rShoulder: [0.21, 1.35 + shift, 0],
+    head: [0, 1.56 + liftY, 0.03],
+    neck: [0, 1.38 + liftY, 0.01],
+    spine: [0, 1.12 + liftY, 0],
+    lShoulder: [-0.21, 1.35 + liftY, 0],
+    rShoulder: [0.21, 1.35 + liftY, 0],
     lElbow: [-elbowX, elbowY, elbowZ],
     rElbow: [elbowX, elbowY, elbowZ],
     lWrist: [-gripX, 2.02, 0],
     rWrist: [gripX, 2.02, 0],
-    lHip: [-0.11, 0.86 + shift, 0],
-    rHip: [0.11, 0.86 + shift, 0],
-    lKnee: [-0.11, 0.45 + shift, -0.06],
-    rKnee: [0.11, 0.45 + shift, -0.06],
-    lAnkle: [-0.11, 0.08 + shift, -0.14],
-    rAnkle: [0.11, 0.08 + shift, -0.14]
+    lHip: [-0.11, 0.86 + liftY, 0],
+    rHip: [0.11, 0.86 + liftY, 0],
+    lKnee: [-0.11, 0.45 + liftY, -0.06],
+    rKnee: [0.11, 0.45 + liftY, -0.06],
+    lAnkle: [-0.11, 0.08 + liftY, -0.14],
+    rAnkle: [0.11, 0.08 + liftY, -0.14]
   });
 }
 
@@ -186,24 +187,24 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'bar',
     hasDumbbells: false,
     cycleMs: 2800,
-    centerY: 1.15,
-    highlightJoints: ['neck', 'spine', 'lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    centerY: 1.12,
+    highlightMuscles: ['lats', 'biceps'],
     keyframes: [
       { t: 0, pose: pullPose(0.0, 0.38, 0.3, 1.72, 0.04) },
-      { t: 0.38, pose: pullPose(0.47, 0.38, 0.42, 1.62, 0.08) },
-      { t: 0.55, pose: pullPose(0.47, 0.38, 0.42, 1.62, 0.08) },
+      { t: 0.42, pose: pullPose(0.47, 0.38, 0.42, 1.62, 0.08) },
+      { t: 0.56, pose: pullPose(0.47, 0.38, 0.42, 1.62, 0.08) },
       { t: 1, pose: pullPose(0.0, 0.38, 0.3, 1.72, 0.04) }
     ],
     cues: {
       vi: {
         tempo: 'Kéo 1s • Giữ 0.5s • Hạ 2s',
         muscles: 'Cơ xô (Lats), Lưng trên, Tay trước',
-        mistakes: ['Vung chân lấy đà (kipping) hoặc rụt cổ sát tai', 'Không hạ hết tay xuống vị trí treo chuẩn']
+        mistakes: ['Vung chân lấy đà hoặc rụt vai sát tai', 'Không duỗi hết tay ở điểm dưới cùng']
       },
       en: {
         tempo: 'Pull 1s • Pause 0.5s • Lower 2s',
         muscles: 'Latissimus Dorsi, Upper Back, Biceps',
-        mistakes: ['Swinging legs for momentum or shrugging shoulders', 'Cutting bottom range short before full extension']
+        mistakes: ['Kipping legs or shrugging shoulders', 'Cutting bottom range short before full extension']
       }
     }
   },
@@ -212,12 +213,12 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'bar',
     hasDumbbells: false,
     cycleMs: 2800,
-    centerY: 1.15,
-    highlightJoints: ['lElbow', 'rElbow', 'lShoulder', 'rShoulder', 'spine'],
+    centerY: 1.12,
+    highlightMuscles: ['biceps', 'lats'],
     keyframes: [
       { t: 0, pose: pullPose(0.0, 0.2, 0.21, 1.72, 0.08) },
-      { t: 0.38, pose: pullPose(0.5, 0.2, 0.26, 1.56, 0.24) },
-      { t: 0.55, pose: pullPose(0.5, 0.2, 0.26, 1.56, 0.24) },
+      { t: 0.42, pose: pullPose(0.5, 0.2, 0.26, 1.56, 0.24) },
+      { t: 0.56, pose: pullPose(0.5, 0.2, 0.26, 1.56, 0.24) },
       { t: 1, pose: pullPose(0.0, 0.2, 0.21, 1.72, 0.08) }
     ],
     cues: {
@@ -229,7 +230,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Pull 1s • Pause 0.5s • Lower 2s',
         muscles: 'Biceps Brachii, Lower Lats',
-        mistakes: ['Dropping rapidly without eccentric control', 'Rounding upper back instead of chest to bar']
+        mistakes: ['Dropping rapidly without control', 'Rounding upper back instead of chest to bar']
       }
     }
   },
@@ -239,8 +240,8 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     singleRightDumbbell: true,
     cycleMs: 2400,
-    centerY: 0.78,
-    highlightJoints: ['rShoulder', 'rElbow', 'spine'],
+    centerY: 0.72,
+    highlightMuscles: ['lats', 'biceps'],
     keyframes: [
       {
         t: 0,
@@ -263,7 +264,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
         })
       },
       {
-        t: 0.42,
+        t: 0.44,
         pose: p({
           head: [0.02, 1.08, 0.52],
           neck: [0.02, 1.01, 0.36],
@@ -307,12 +308,12 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       vi: {
         tempo: 'Kéo về hông 1s • Hạ chậm 2s',
         muscles: 'Xô giữa, Lưng giữa (Rhomboids)',
-        mistakes: ['Xoay vặn người quá mức để giật tạ lên', 'Kéo thẳng lên ngực thay vì kéo chéo về phía hông']
+        mistakes: ['Xoay vặn người quá mức để giật tạ', 'Kéo thẳng lên ngực thay vì kéo chéo về hông']
       },
       en: {
         tempo: 'Row to hip 1s • Lower 2s',
         muscles: 'Mid Back, Lats, Rhomboids',
-        mistakes: ['Twisting torso aggressively to heave the dumbbell', 'Pulling straight up instead of sweeping toward the hip']
+        mistakes: ['Twisting torso aggressively to heave weight', 'Pulling straight up instead of sweeping toward hip']
       }
     }
   },
@@ -321,8 +322,8 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'floor',
     hasDumbbells: false,
     cycleMs: 2200,
-    centerY: 0.42,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow', 'spine'],
+    centerY: 0.38,
+    highlightMuscles: ['chest', 'triceps'],
     keyframes: [
       { t: 0, pose: pronePose([0, 0.57, 0.66], [0, 0.51, 0.5], [0, 0.43, 0.22], 0.35, -0.12, 0.21, 0.5, 0.48, 0.24, 0.29, 0.48, 0.25, 0.06, 0.49, 0.23, -0.46, 0.1, -0.82) },
       { t: 0.48, pose: pronePose([0, 0.28, 0.72], [0, 0.24, 0.56], [0, 0.21, 0.26], 0.18, -0.1, 0.21, 0.23, 0.54, 0.35, 0.28, 0.36, 0.25, 0.06, 0.49, 0.14, -0.46, 0.1, -0.82) },
@@ -332,12 +333,12 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       vi: {
         tempo: 'Xuống 2s • Đẩy lên 1s',
         muscles: 'Ngực (Chest), Vai trước, Tay sau',
-        mistakes: ['Võng lưng dưới hoặc nhổng hông quá cao', 'Bành khuỷu tay ngang 90° dễ chấn thương khớp vai']
+        mistakes: ['Võng thắt lưng hoặc nhổng hông cao', 'Bành khuỷu tay 90° dễ đau khớp vai']
       },
       en: {
         tempo: 'Lower 2s • Press up 1s',
         muscles: 'Pectorals, Anterior Delts, Triceps',
-        mistakes: ['Letting hips sag or piking glutes upward', 'Flaring elbows out 90° instead of tucking 45°']
+        mistakes: ['Letting hips sag or piking glutes up', 'Flaring elbows 90° instead of tucking 45°']
       }
     }
   },
@@ -346,8 +347,8 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'bench',
     hasDumbbells: true,
     cycleMs: 2600,
-    centerY: 0.66,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    centerY: 0.58,
+    highlightMuscles: ['chest', 'shoulders'],
     keyframes: [
       {
         t: 0,
@@ -419,7 +420,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Open 2s • Squeeze chest 1s',
         muscles: 'Inner & Outer Pectorals',
-        mistakes: ['Locking elbows straight instead of a soft 20° bend', 'Dropping dumbbells far below torso plane']
+        mistakes: ['Locking elbows straight instead of soft 20° bend', 'Dropping dumbbells below torso plane']
       }
     }
   },
@@ -429,7 +430,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2200,
     centerY: 0.92,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow', 'lWrist', 'rWrist'],
+    highlightMuscles: ['biceps'],
     keyframes: [
       { t: 0, pose: p(symArm([0.22, 1.41, 0], [0.24, 1.13, 0.04], [0.25, 0.85, 0.08])) },
       { t: 0.45, pose: p(symArm([0.22, 1.41, 0], [0.23, 1.14, 0.08], [0.21, 1.38, 0.22])) },
@@ -444,7 +445,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Curl 1s • Controlled lower 2s',
         muscles: 'Biceps Brachii',
-        mistakes: ['Swinging lower back for momentum', 'Drifting elbows way forward past ribcage']
+        mistakes: ['Swinging lower back for momentum', 'Drifting elbows forward past ribcage']
       }
     }
   },
@@ -454,7 +455,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2200,
     centerY: 0.92,
-    highlightJoints: ['lElbow', 'rElbow', 'lWrist', 'rWrist'],
+    highlightMuscles: ['biceps', 'forearms'],
     keyframes: [
       { t: 0, pose: p(symArm([0.22, 1.41, 0], [0.24, 1.13, 0.05], [0.24, 0.85, 0.1])) },
       { t: 0.45, pose: p(symArm([0.22, 1.41, 0], [0.22, 1.14, 0.08], [0.16, 1.37, 0.26])) },
@@ -463,13 +464,13 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     cues: {
       vi: {
         tempo: 'Kéo lên 1s • Hạ chậm 2s',
-        muscles: 'Cơ cánh tay quay (Brachioradialis), Tay trước',
-        mistakes: ['Xoay cổ tay ngửa lên làm mất lực cẳng tay', 'Thả rơi tạ tự do ở nửa cuối biên độ']
+        muscles: 'Cẳng tay quay (Brachioradialis), Tay trước',
+        mistakes: ['Xoay ngửa cổ tay giữa hiệp', 'Thả rơi tạ nhanh không kiểm soát']
       },
       en: {
         tempo: 'Curl 1s • Lower 2s',
         muscles: 'Brachialis, Brachioradialis, Biceps',
-        mistakes: ['Supinating wrists mid-rep into standard curl', 'Dropping weight fast during eccentric phase']
+        mistakes: ['Supinating wrists mid-rep', 'Dropping weight fast during eccentric phase']
       }
     }
   },
@@ -478,8 +479,8 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'bench',
     hasDumbbells: true,
     cycleMs: 1800,
-    centerY: 0.68,
-    highlightJoints: ['lWrist', 'rWrist', 'lElbow', 'rElbow'],
+    centerY: 0.64,
+    highlightMuscles: ['forearms'],
     keyframes: [
       {
         t: 0,
@@ -561,7 +562,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: false,
     cycleMs: 3200,
     centerY: 1.05,
-    highlightJoints: ['lWrist', 'rWrist', 'lElbow', 'rElbow', 'lShoulder', 'rShoulder'],
+    highlightMuscles: ['forearms', 'shoulders'],
     keyframes: [
       { t: 0, pose: pullPose(0.0, 0.32, 0.27, 1.72, 0.02) },
       { t: 0.5, pose: pullPose(0.04, 0.32, 0.27, 1.73, 0.02) },
@@ -570,13 +571,13 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     cues: {
       vi: {
         tempo: 'Giữ tĩnh • Thở đều sâu',
-        muscles: 'Lực nắm cẳng tay, Vai & Giải nén cột sống',
+        muscles: 'Lực nắm cẳng tay, Vai & Giãn cột sống',
         mistakes: ['Nín thở khi treo xà', 'Để thân người đung đưa mất kiểm soát']
       },
       en: {
         tempo: 'Isometric Hold • Steady Breathing',
         muscles: 'Grip, Forearms, Shoulders, Spine Decompression',
-        mistakes: ['Holding breath under bar tension', 'Swinging body excessively side to side']
+        mistakes: ['Holding breath under bar tension', 'Swinging body excessively']
       }
     }
   },
@@ -585,8 +586,8 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     prop: 'dip_bars',
     hasDumbbells: false,
     cycleMs: 2400,
-    centerY: 0.98,
-    highlightJoints: ['lElbow', 'rElbow', 'lShoulder', 'rShoulder'],
+    centerY: 0.92,
+    highlightMuscles: ['triceps', 'chest'],
     keyframes: [
       { t: 0, pose: dipPose(0.0, -0.02, 1.19) },
       { t: 0.45, pose: dipPose(0.32, -0.18, 1.18) },
@@ -601,7 +602,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Descend 2s • Press up 1s',
         muscles: 'Triceps, Lower Chest, Front Delts',
-        mistakes: ['Stopping high above 90° elbow bend', 'Letting shoulders shrug up toward ears']
+        mistakes: ['Stopping high above 90° elbow bend', 'Letting shoulders shrug toward ears']
       }
     }
   },
@@ -611,7 +612,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2300,
     centerY: 1.05,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    highlightMuscles: ['triceps'],
     keyframes: [
       { t: 0, pose: p(symArm([0.2, 1.42, 0], [0.13, 1.72, -0.02], [0.06, 2.02, 0.02])) },
       { t: 0.48, pose: p(symArm([0.2, 1.42, 0], [0.14, 1.71, -0.04], [0.06, 1.48, -0.22])) },
@@ -626,7 +627,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Lower behind head 2s • Extend 1s',
         muscles: 'Triceps Brachii (Long Head)',
-        mistakes: ['Flaring elbows wide under fatigue', 'Hyperextending lower back instead of bracing ribs']
+        mistakes: ['Flaring elbows wide under fatigue', 'Hyperextending lower back']
       }
     }
   },
@@ -636,7 +637,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2300,
     centerY: 0.96,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    highlightMuscles: ['shoulders'],
     keyframes: [
       { t: 0, pose: p(symArm([0.22, 1.41, 0], [0.27, 1.13, 0.05], [0.3, 0.87, 0.08])) },
       { t: 0.42, pose: p(symArm([0.22, 1.43, 0], [0.54, 1.42, 0.08], [0.85, 1.39, 0.14])) },
@@ -662,7 +663,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2300,
     centerY: 0.96,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    highlightMuscles: ['shoulders'],
     keyframes: [
       { t: 0, pose: p(symArm([0.22, 1.41, 0], [0.24, 1.13, 0.06], [0.25, 0.86, 0.14])) },
       { t: 0.45, pose: p(symArm([0.22, 1.42, 0], [0.24, 1.42, 0.34], [0.24, 1.42, 0.66])) },
@@ -677,7 +678,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Lift front 1.5s • Lower 2s',
         muscles: 'Anterior Deltoids',
-        mistakes: ['Leaning backward at top of lift', 'Letting dumbbells drop down into thighs']
+        mistakes: ['Leaning backward at top of lift', 'Dropping dumbbells rapidly']
       }
     }
   },
@@ -687,7 +688,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: true,
     cycleMs: 2300,
     centerY: 1.05,
-    highlightJoints: ['lShoulder', 'rShoulder', 'lElbow', 'rElbow'],
+    highlightMuscles: ['shoulders', 'triceps'],
     keyframes: [
       { t: 0, pose: p(symArm([0.22, 1.41, 0], [0.4, 1.32, 0.05], [0.36, 1.58, 0.06])) },
       { t: 0.45, pose: p(symArm([0.22, 1.44, 0], [0.2, 1.72, 0.02], [0.15, 2.02, 0.02])) },
@@ -712,7 +713,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: false,
     cycleMs: 2500,
     centerY: 0.85,
-    highlightJoints: ['lHip', 'rHip', 'lKnee', 'rKnee', 'lAnkle', 'rAnkle'],
+    highlightMuscles: ['legs'],
     keyframes: [
       { t: 0, pose: p(symArm([0.21, 1.41, 0], [0.24, 1.18, 0.14], [0.2, 1.24, 0.34])) },
       {
@@ -746,7 +747,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Lower 2s • Drive up 1s',
         muscles: 'Quadriceps, Glutes, Core',
-        mistakes: ['Letting knees cave inward', 'Lifting heels off floor or rounding lower spine']
+        mistakes: ['Letting knees cave inward', 'Lifting heels or rounding lower spine']
       }
     }
   },
@@ -756,7 +757,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: false,
     cycleMs: 2300,
     centerY: 0.4,
-    highlightJoints: ['spine', 'neck', 'lHip', 'rHip'],
+    highlightMuscles: ['core'],
     keyframes: [
       {
         t: 0,
@@ -828,7 +829,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
       en: {
         tempo: 'Crunch up 1s • Lower slowly 2s',
         muscles: 'Rectus Abdominis, Hip Flexors',
-        mistakes: ['Yanking neck forward with hands behind head', 'Yanking feet off the ground for momentum']
+        mistakes: ['Yanking neck forward with hands behind head', 'Yanking feet off ground']
       }
     }
   },
@@ -838,7 +839,7 @@ const DEMO_CONFIGS: Record<string, ExerciseDemoConfig> = {
     hasDumbbells: false,
     cycleMs: 3200,
     centerY: 0.34,
-    highlightJoints: ['spine', 'lShoulder', 'rShoulder', 'lHip', 'rHip'],
+    highlightMuscles: ['core', 'shoulders'],
     keyframes: [
       { t: 0, pose: pronePose([0, 0.44, 0.64], [0, 0.38, 0.48], [0, 0.34, 0.2], 0.3, -0.14, 0.21, 0.36, 0.46, 0.22, 0.1, 0.46, 0.16, 0.07, 0.68, 0.2, -0.48, 0.09, -0.84) },
       { t: 0.5, pose: pronePose([0, 0.45, 0.64], [0, 0.39, 0.48], [0, 0.36, 0.2], 0.32, -0.14, 0.21, 0.37, 0.46, 0.22, 0.1, 0.46, 0.16, 0.07, 0.68, 0.21, -0.48, 0.09, -0.84) },
@@ -903,58 +904,59 @@ export function interpolatePose(keyframes: readonly DemoKeyframe[], phase01: num
   return result;
 }
 
-export interface ProjectedPoint {
-  x: number;
-  y: number;
-  depth: number;
-  persp: number;
-}
-
-export function project3DPoint(
-  pt: Vec3,
-  yawRad: number,
-  pitchRad: number,
-  centerX: number,
-  centerY: number,
-  scale: number,
-  modelOffsetY = 0
-): ProjectedPoint {
-  const x0 = pt[0];
-  const y0 = pt[1] - modelOffsetY;
-  const z0 = pt[2];
-
-  const cosY = Math.cos(yawRad);
-  const sinY = Math.sin(yawRad);
-  const x1 = x0 * cosY - z0 * sinY;
-  const z1 = x0 * sinY + z0 * cosY;
-
-  const cosP = Math.cos(pitchRad);
-  const sinP = Math.sin(pitchRad);
-  const y2 = y0 * cosP - z1 * sinP;
-  const z2 = y0 * sinP + z1 * cosP;
-
-  const fov = 3.8;
-  const persp = fov / Math.max(0.8, fov + z2);
-  return {
-    x: centerX + x1 * persp * scale,
-    y: centerY - y2 * persp * scale,
-    depth: z2,
-    persp
-  };
-}
-
 export const VIEW_PRESETS: Record<DemoViewPreset, { yaw: number; pitch: number }> = {
-  three_quarter: { yaw: 0.62, pitch: 0.22 },
-  side: { yaw: 1.44, pitch: 0.14 },
+  three_quarter: { yaw: 0.62, pitch: 0.24 },
+  side: { yaw: 1.48, pitch: 0.14 },
   front: { yaw: 0.0, pitch: 0.14 }
 };
 
-export class ExerciseDemoPlayer {
+const UP_VEC = new Vector3(0, 1, 0);
+
+function toV(v: Vec3): Vector3 {
+  return new Vector3(v[0], v[1], v[2]);
+}
+
+function orientSegment(mesh: Mesh, a: Vector3, b: Vector3, baseLen: number): void {
+  const mid = new Vector3().addVectors(a, b).multiplyScalar(0.5);
+  const dir = new Vector3().subVectors(b, a);
+  const len = Math.max(0.04, dir.length());
+  mesh.position.copy(mid);
+  dir.normalize();
+  mesh.quaternion.copy(new Quaternion().setFromUnitVectors(UP_VEC, dir));
+  mesh.scale.set(mesh.scale.x, len / baseLen, mesh.scale.z);
+}
+
+interface DumbbellMesh {
+  group: Group;
+  handle: Mesh;
+}
+
+function createDumbbell(metalMat: MeshStandardMaterial, plateMat: MeshStandardMaterial): DumbbellMesh {
+  const group = new Group();
+  const handle = new Mesh(new CylinderGeometry(0.016, 0.016, 0.22, 12), metalMat);
+  handle.rotation.z = Math.PI / 2;
+  const pLeft = new Mesh(new CylinderGeometry(0.062, 0.062, 0.045, 6), plateMat);
+  pLeft.rotation.z = Math.PI / 2;
+  pLeft.position.x = -0.085;
+  const pRight = new Mesh(new CylinderGeometry(0.062, 0.062, 0.045, 6), plateMat);
+  pRight.rotation.z = Math.PI / 2;
+  pRight.position.x = 0.085;
+  group.add(handle, pLeft, pRight);
+  return { group, handle };
+}
+
+export class ExerciseDemo3dPlayer {
   private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D | null;
+  private renderer: WebGLRenderer | null = null;
+  private scene: Scene;
+  private camera: PerspectiveCamera;
+  private propGroup: Group;
+  private dummyMeshGroup: Group;
+
   private config: ExerciseDemoConfig;
   private yaw = VIEW_PRESETS.three_quarter.yaw;
   private pitch = VIEW_PRESETS.three_quarter.pitch;
+  private camRadius = 3.25;
   private speed: 0.5 | 1 = 1;
   private paused = false;
   private phase = 0;
@@ -962,14 +964,148 @@ export class ExerciseDemoPlayer {
   private rafId = 0;
   private frameCount = 0;
   private dragging = false;
-  private dragStartX = 0;
-  private dragStartY = 0;
+  private dragX = 0;
+  private dragY = 0;
   private cleanupDrag: (() => void) | null = null;
+
+  // Materials
+  private baseBodyMat: MeshStandardMaterial;
+  private torsoMat: MeshStandardMaterial;
+  private jointMat: MeshStandardMaterial;
+  private highlightMat: MeshStandardMaterial;
+  private metalMat: MeshStandardMaterial;
+  private propPadMat: MeshStandardMaterial;
+  private plateMat: MeshStandardMaterial;
+
+  // Anatomical Volumetric Meshes
+  private headMesh: Mesh;
+  private neckMesh: Mesh;
+  private chestMesh: Mesh;
+  private coreMesh: Mesh;
+  private pelvisMesh: Mesh;
+  private lShoulderCap: Mesh;
+  private rShoulderCap: Mesh;
+  private lUpperArm: Mesh;
+  private rUpperArm: Mesh;
+  private lForearm: Mesh;
+  private rForearm: Mesh;
+  private lHand: Mesh;
+  private rHand: Mesh;
+  private lThigh: Mesh;
+  private rThigh: Mesh;
+  private lCalf: Mesh;
+  private rCalf: Mesh;
+  private lFoot: Mesh;
+  private rFoot: Mesh;
+  private lDumb: DumbbellMesh;
+  private rDumb: DumbbellMesh;
 
   constructor(canvas: HTMLCanvasElement, exerciseId: string, fallbackGroup?: MuscleGroupId) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
     this.config = getExerciseDemoConfig(exerciseId, fallbackGroup);
+    this.scene = new Scene();
+    this.scene.background = new Color(0x070b14);
+
+    const w = canvas.clientWidth || 320;
+    const h = canvas.clientHeight || 260;
+    this.camera = new PerspectiveCamera(38, w / Math.max(1, h), 0.1, 25);
+
+    this.baseBodyMat = new MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.42, metalness: 0.18 });
+    this.torsoMat = new MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.2 });
+    this.jointMat = new MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.25 });
+    this.highlightMat = new MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.72,
+      roughness: 0.3,
+      metalness: 0.16
+    });
+    this.metalMat = new MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.65 });
+    this.propPadMat = new MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7, metalness: 0.1 });
+    this.plateMat = new MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3, metalness: 0.4 });
+
+    // Studio 3-point lighting
+    const ambient = new AmbientLight(0xdbeafe, 0.7);
+    const keyLight = new DirectionalLight(0xfff7ed, 1.45);
+    keyLight.position.set(2.5, 4.5, 3.8);
+    const rimLight = new DirectionalLight(0x38bdf8, 0.85);
+    rimLight.position.set(-3.0, 2.8, -3.5);
+    const bounceLight = new PointLight(0xf97316, 0.55, 8);
+    bounceLight.position.set(0.5, 1.4, 2.2);
+    this.scene.add(ambient, keyLight, rimLight, bounceLight);
+
+    // Subtle ground grid
+    const grid = new GridHelper(3.2, 12, 0x334155, 0x172033);
+    this.scene.add(grid);
+
+    this.propGroup = new Group();
+    this.dummyMeshGroup = new Group();
+    this.scene.add(this.propGroup, this.dummyMeshGroup);
+
+    // Build Volumetric Anatomical Rig
+    this.headMesh = new Mesh(new SphereGeometry(0.108, 20, 16), this.baseBodyMat);
+    this.neckMesh = new Mesh(new CylinderGeometry(0.044, 0.052, 1, 14), this.baseBodyMat);
+    this.chestMesh = new Mesh(new CylinderGeometry(0.165, 0.125, 1, 18), this.torsoMat);
+    this.chestMesh.scale.set(1.16, 1, 0.66);
+    this.coreMesh = new Mesh(new CylinderGeometry(0.124, 0.112, 1, 16), this.torsoMat);
+    this.coreMesh.scale.set(1.06, 1, 0.66);
+    this.pelvisMesh = new Mesh(new CapsuleGeometry(0.086, 1, 8, 14), this.jointMat);
+
+    this.lShoulderCap = new Mesh(new SphereGeometry(0.072, 16, 12), this.baseBodyMat);
+    this.rShoulderCap = new Mesh(new SphereGeometry(0.072, 16, 12), this.baseBodyMat);
+    this.lUpperArm = new Mesh(new CapsuleGeometry(0.052, 1, 8, 14), this.baseBodyMat);
+    this.rUpperArm = new Mesh(new CapsuleGeometry(0.052, 1, 8, 14), this.baseBodyMat);
+    this.lForearm = new Mesh(new CylinderGeometry(0.043, 0.032, 1, 14), this.baseBodyMat);
+    this.rForearm = new Mesh(new CylinderGeometry(0.043, 0.032, 1, 14), this.baseBodyMat);
+    this.lHand = new Mesh(new SphereGeometry(0.041, 12, 10), this.jointMat);
+    this.rHand = new Mesh(new SphereGeometry(0.041, 12, 10), this.jointMat);
+
+    this.lThigh = new Mesh(new CapsuleGeometry(0.074, 1, 8, 14), this.baseBodyMat);
+    this.rThigh = new Mesh(new CapsuleGeometry(0.074, 1, 8, 14), this.baseBodyMat);
+    this.lCalf = new Mesh(new CylinderGeometry(0.055, 0.038, 1, 14), this.baseBodyMat);
+    this.rCalf = new Mesh(new CylinderGeometry(0.055, 0.038, 1, 14), this.baseBodyMat);
+    this.lFoot = new Mesh(new BoxGeometry(0.085, 0.055, 0.19), this.jointMat);
+    this.rFoot = new Mesh(new BoxGeometry(0.085, 0.055, 0.19), this.jointMat);
+
+    this.dummyMeshGroup.add(
+      this.headMesh,
+      this.neckMesh,
+      this.chestMesh,
+      this.coreMesh,
+      this.pelvisMesh,
+      this.lShoulderCap,
+      this.rShoulderCap,
+      this.lUpperArm,
+      this.rUpperArm,
+      this.lForearm,
+      this.rForearm,
+      this.lHand,
+      this.rHand,
+      this.lThigh,
+      this.rThigh,
+      this.lCalf,
+      this.rCalf,
+      this.lFoot,
+      this.rFoot
+    );
+
+    this.lDumb = createDumbbell(this.metalMat, this.plateMat);
+    this.rDumb = createDumbbell(this.metalMat, this.plateMat);
+    this.scene.add(this.lDumb.group, this.rDumb.group);
+
+    try {
+      this.renderer = new WebGLRenderer({
+        canvas: this.canvas,
+        antialias: true,
+        alpha: false,
+        preserveDrawingBuffer: true
+      });
+      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    } catch {
+      this.renderer = null;
+    }
+
+    this.applyExerciseSetup();
     this.bindDragRotation();
     this.startLoop();
   }
@@ -995,14 +1131,71 @@ export class ExerciseDemoPlayer {
   public setExercise(exerciseId: string, fallbackGroup?: MuscleGroupId): void {
     this.config = getExerciseDemoConfig(exerciseId, fallbackGroup);
     this.phase = 0;
+    this.applyExerciseSetup();
     this.drawCurrentFrame();
+  }
+
+  private applyExerciseSetup(): void {
+    // 1. Highlight volumetric muscle materials
+    const m = new Set<MuscleZone>(this.config.highlightMuscles);
+    this.chestMesh.material = m.has('chest') || m.has('lats') ? this.highlightMat : this.torsoMat;
+    this.coreMesh.material = m.has('core') || m.has('lats') ? this.highlightMat : this.torsoMat;
+    this.lShoulderCap.material = m.has('shoulders') ? this.highlightMat : this.baseBodyMat;
+    this.rShoulderCap.material = m.has('shoulders') ? this.highlightMat : this.baseBodyMat;
+    const upperArmHL = m.has('biceps') || m.has('triceps');
+    this.lUpperArm.material = upperArmHL ? this.highlightMat : this.baseBodyMat;
+    this.rUpperArm.material = upperArmHL ? this.highlightMat : this.baseBodyMat;
+    const forearmHL = m.has('forearms');
+    this.lForearm.material = forearmHL ? this.highlightMat : this.baseBodyMat;
+    this.rForearm.material = forearmHL ? this.highlightMat : this.baseBodyMat;
+    const legsHL = m.has('legs');
+    this.lThigh.material = legsHL ? this.highlightMat : this.baseBodyMat;
+    this.rThigh.material = legsHL ? this.highlightMat : this.baseBodyMat;
+    this.lCalf.material = legsHL ? this.highlightMat : this.baseBodyMat;
+    this.rCalf.material = legsHL ? this.highlightMat : this.baseBodyMat;
+
+    // 2. Dumbbells visibility
+    this.lDumb.group.visible = this.config.hasDumbbells && !this.config.singleRightDumbbell;
+    this.rDumb.group.visible = this.config.hasDumbbells;
+
+    // 3. Rebuild 3D props
+    while (this.propGroup.children.length > 0) {
+      this.propGroup.remove(this.propGroup.children[0]);
+    }
+    if (this.config.prop === 'bar') {
+      const topBar = new Mesh(new CylinderGeometry(0.022, 0.022, 1.44, 14), this.metalMat);
+      topBar.rotation.z = Math.PI / 2;
+      topBar.position.set(0, 2.04, 0);
+      const lPost = new Mesh(new CylinderGeometry(0.024, 0.026, 2.06, 12), this.metalMat);
+      lPost.position.set(-0.7, 1.03, 0);
+      const rPost = new Mesh(new CylinderGeometry(0.024, 0.026, 2.06, 12), this.metalMat);
+      rPost.position.set(0.7, 1.03, 0);
+      this.propGroup.add(topBar, lPost, rPost);
+    } else if (this.config.prop === 'dip_bars') {
+      for (const sx of [-0.32, 0.32]) {
+        const rail = new Mesh(new CylinderGeometry(0.024, 0.024, 0.78, 14), this.metalMat);
+        rail.rotation.x = Math.PI / 2;
+        rail.position.set(sx, 0.96, 0);
+        const legFront = new Mesh(new CylinderGeometry(0.022, 0.024, 0.96, 10), this.metalMat);
+        legFront.position.set(sx, 0.48, -0.32);
+        this.propGroup.add(rail, legFront);
+      }
+    } else if (this.config.prop === 'bench') {
+      const cushion = new Mesh(new BoxGeometry(0.34, 0.08, 1.12), this.propPadMat);
+      cushion.position.set(0, 0.42, -0.09);
+      const l1 = new Mesh(new CylinderGeometry(0.022, 0.022, 0.4, 10), this.metalMat);
+      l1.position.set(0, 0.2, -0.5);
+      const l2 = new Mesh(new CylinderGeometry(0.022, 0.022, 0.4, 10), this.metalMat);
+      l2.position.set(0, 0.2, 0.35);
+      this.propGroup.add(cushion, l1, l2);
+    }
   }
 
   private bindDragRotation(): void {
     const onDown = (e: PointerEvent) => {
       this.dragging = true;
-      this.dragStartX = e.clientX;
-      this.dragStartY = e.clientY;
+      this.dragX = e.clientX;
+      this.dragY = e.clientY;
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -1011,12 +1204,12 @@ export class ExerciseDemoPlayer {
     };
     const onMove = (e: PointerEvent) => {
       if (!this.dragging) return;
-      const dx = e.clientX - this.dragStartX;
-      const dy = e.clientY - this.dragStartY;
-      this.dragStartX = e.clientX;
-      this.dragStartY = e.clientY;
-      this.yaw += dx * 0.012;
-      this.pitch = Math.max(-0.35, Math.min(0.85, this.pitch + dy * 0.008));
+      const dx = e.clientX - this.dragX;
+      const dy = e.clientY - this.dragY;
+      this.dragX = e.clientX;
+      this.dragY = e.clientY;
+      this.yaw -= dx * 0.012;
+      this.pitch = Math.max(-0.25, Math.min(0.95, this.pitch + dy * 0.008));
       this.drawCurrentFrame();
     };
     const onUp = () => {
@@ -1049,165 +1242,66 @@ export class ExerciseDemoPlayer {
   }
 
   public drawCurrentFrame(): void {
-    const ctx = this.ctx;
-    if (!ctx) return;
-
-    const cssW = this.canvas.clientWidth || 320;
-    const cssH = this.canvas.clientHeight || 260;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const targetW = Math.round(cssW * dpr);
-    const targetH = Math.round(cssH * dpr);
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-      this.canvas.width = targetW;
-      this.canvas.height = targetH;
-    }
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, cssW, cssH);
-
-    // Subtle radial arena backdrop
-    const bg = ctx.createRadialGradient(cssW * 0.5, cssH * 0.45, 16, cssW * 0.5, cssH * 0.5, cssW * 0.72);
-    bg.addColorStop(0, '#1B2844');
-    bg.addColorStop(1, '#080E1B');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, cssW, cssH);
-
-    const cx = cssW * 0.5;
-    const cy = cssH * 0.53;
-    const scale = Math.min(cssW, cssH) * 0.48;
     const pose = interpolatePose(this.config.keyframes, this.phase);
+    const vHead = toV(pose.head);
+    const vNeck = toV(pose.neck);
+    const vSpine = toV(pose.spine);
+    const vLSh = toV(pose.lShoulder);
+    const vRSh = toV(pose.rShoulder);
+    const vLEl = toV(pose.lElbow);
+    const vREl = toV(pose.rElbow);
+    const vLWr = toV(pose.lWrist);
+    const vRWr = toV(pose.rWrist);
+    const vLHip = toV(pose.lHip);
+    const vRHip = toV(pose.rHip);
+    const vHipMid = new Vector3().addVectors(vLHip, vRHip).multiplyScalar(0.5);
+    const vLKnee = toV(pose.lKnee);
+    const vRKnee = toV(pose.rKnee);
+    const vLAnk = toV(pose.lAnkle);
+    const vRAnk = toV(pose.rAnkle);
 
-    const project = (pt: Vec3) => project3DPoint(pt, this.yaw, this.pitch, cx, cy, scale, this.config.centerY);
+    this.headMesh.position.copy(vHead);
+    orientSegment(this.neckMesh, vNeck, vHead, 1);
+    orientSegment(this.chestMesh, vSpine, vNeck, 1);
+    orientSegment(this.coreMesh, vHipMid, vSpine, 1);
+    orientSegment(this.pelvisMesh, vLHip, vRHip, 1);
 
-    // Draw ground perspective grid
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-    ctx.lineWidth = 1;
-    for (let g = -1.2; g <= 1.21; g += 0.4) {
-      const a = project([g, 0, -1.0]);
-      const b = project([g, 0, 1.0]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+    this.lShoulderCap.position.copy(vLSh);
+    this.rShoulderCap.position.copy(vRSh);
+    orientSegment(this.lUpperArm, vLSh, vLEl, 1);
+    orientSegment(this.rUpperArm, vRSh, vREl, 1);
+    orientSegment(this.lForearm, vLEl, vLWr, 1);
+    orientSegment(this.rForearm, vREl, vRWr, 1);
+    this.lHand.position.copy(vLWr);
+    this.rHand.position.copy(vRWr);
 
-      const c = project([-1.2, 0, g * 0.83]);
-      const d = project([1.2, 0, g * 0.83]);
-      ctx.beginPath();
-      ctx.moveTo(c.x, c.y);
-      ctx.lineTo(d.x, d.y);
-      ctx.stroke();
-    }
+    orientSegment(this.lThigh, vLHip, vLKnee, 1);
+    orientSegment(this.rThigh, vRHip, vRKnee, 1);
+    orientSegment(this.lCalf, vLKnee, vLAnk, 1);
+    orientSegment(this.rCalf, vRKnee, vRAnk, 1);
+    this.lFoot.position.set(vLAnk.x, Math.max(0.028, vLAnk.y - 0.03), vLAnk.z + 0.05);
+    this.rFoot.position.set(vRAnk.x, Math.max(0.028, vRAnk.y - 0.03), vRAnk.z + 0.05);
 
-    // Draw exercise props
-    this.drawProp(ctx, project);
+    this.lDumb.group.position.copy(vLWr);
+    this.rDumb.group.position.copy(vRWr);
 
-    // Project all joints
-    const proj = {} as Record<JointName, ProjectedPoint>;
-    for (const j of Object.keys(pose) as JointName[]) {
-      proj[j] = project(pose[j]);
-    }
+    if (this.renderer) {
+      const w = this.canvas.clientWidth || 320;
+      const h = this.canvas.clientHeight || 260;
+      this.renderer.setSize(w, h, false);
+      this.camera.aspect = w / Math.max(1, h);
+      this.camera.updateProjectionMatrix();
 
-    const highlightSet = new Set<JointName>(this.config.highlightJoints);
-
-    // Depth-sort bones far-to-near
-    const sortedBones = [...SKELETON_BONES].sort((a, b) => {
-      const da = (proj[a[0]].depth + proj[a[1]].depth) * 0.5;
-      const db = (proj[b[0]].depth + proj[b[1]].depth) * 0.5;
-      return db - da;
-    });
-
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    for (const [jA, jB] of sortedBones) {
-      const pA = proj[jA];
-      const pB = proj[jB];
-      const isHighlight = highlightSet.has(jA) && highlightSet.has(jB);
-      const baseW = (jA === 'neck' || jA === 'spine' ? 12 : 9) * ((pA.persp + pB.persp) * 0.5);
-
-      if (isHighlight) {
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.36)';
-        ctx.lineWidth = baseW * 1.95;
-        ctx.beginPath();
-        ctx.moveTo(pA.x, pA.y);
-        ctx.lineTo(pB.x, pB.y);
-        ctx.stroke();
-      }
-
-      ctx.strokeStyle = isHighlight ? '#F97316' : '#CBD5E1';
-      ctx.lineWidth = baseW;
-      ctx.beginPath();
-      ctx.moveTo(pA.x, pA.y);
-      ctx.lineTo(pB.x, pB.y);
-      ctx.stroke();
-    }
-
-    // Draw dumbbells at wrists
-    if (this.config.hasDumbbells) {
-      const drawBell = (wrist: ProjectedPoint) => {
-        const rx = 11 * wrist.persp;
-        ctx.fillStyle = '#38BDF8';
-        ctx.strokeStyle = '#0F172A';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(wrist.x - rx, wrist.y - 4.5, rx * 2, 9, 3);
-        ctx.fill();
-        ctx.stroke();
-      };
-      if (!this.config.singleRightDumbbell) drawBell(proj.lWrist);
-      drawBell(proj.rWrist);
-    }
-
-    // Draw joints & head
-    for (const j of Object.keys(proj) as JointName[]) {
-      const pt = proj[j];
-      const isHead = j === 'head';
-      const r = (isHead ? 15 : highlightSet.has(j) ? 5.5 : 4.2) * pt.persp;
-      ctx.fillStyle = isHead ? '#F8FAFC' : highlightSet.has(j) ? '#FDBA74' : '#E2E8F0';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, Math.max(2.5, r), 0, Math.PI * 2);
-      ctx.fill();
-      if (isHead) {
-        ctx.strokeStyle = '#F97316';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
+      const lookY = this.config.centerY;
+      const camX = Math.sin(this.yaw) * Math.cos(this.pitch) * this.camRadius;
+      const camY = lookY + Math.sin(this.pitch) * this.camRadius;
+      const camZ = Math.cos(this.yaw) * Math.cos(this.pitch) * this.camRadius;
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.lookAt(0, lookY, 0);
+      this.renderer.render(this.scene, this.camera);
     }
 
     this.frameCount += 1;
-    ctx.restore();
-  }
-
-  private drawProp(ctx: CanvasRenderingContext2D, project: (pt: Vec3) => ProjectedPoint): void {
-    const drawSeg = (a: Vec3, b: Vec3, color: string, width: number) => {
-      const p1 = project(a);
-      const p2 = project(b);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.stroke();
-    };
-
-    if (this.config.prop === 'bar') {
-      drawSeg([-0.7, 2.02, 0], [0.7, 2.02, 0], '#64748B', 5);
-      drawSeg([-0.68, 0, 0], [-0.68, 2.02, 0], 'rgba(100,116,139,0.55)', 3.5);
-      drawSeg([0.68, 0, 0], [0.68, 2.02, 0], 'rgba(100,116,139,0.55)', 3.5);
-    } else if (this.config.prop === 'dip_bars') {
-      drawSeg([-0.32, 0.96, -0.35], [-0.32, 0.96, 0.35], '#64748B', 5);
-      drawSeg([0.32, 0.96, -0.35], [0.32, 0.96, 0.35], '#64748B', 5);
-      drawSeg([-0.32, 0, -0.32], [-0.32, 0.96, -0.32], 'rgba(100,116,139,0.55)', 3.5);
-      drawSeg([0.32, 0, -0.32], [0.32, 0.96, -0.32], 'rgba(100,116,139,0.55)', 3.5);
-    } else if (this.config.prop === 'bench') {
-      drawSeg([-0.17, 0.45, -0.62], [0.17, 0.45, -0.62], '#475569', 6);
-      drawSeg([-0.17, 0.45, 0.44], [0.17, 0.45, 0.44], '#475569', 6);
-      drawSeg([-0.17, 0.45, -0.62], [-0.17, 0.45, 0.44], '#64748B', 6);
-      drawSeg([0.17, 0.45, -0.62], [0.17, 0.45, 0.44], '#64748B', 6);
-      drawSeg([0, 0, -0.5], [0, 0.45, -0.5], '#475569', 4);
-      drawSeg([0, 0, 0.35], [0, 0.45, 0.35], '#475569', 4);
-    }
   }
 
   public dispose(): void {
@@ -1217,5 +1311,7 @@ export class ExerciseDemoPlayer {
     }
     this.cleanupDrag?.();
     this.cleanupDrag = null;
+    this.renderer?.dispose();
+    this.renderer = null;
   }
 }
